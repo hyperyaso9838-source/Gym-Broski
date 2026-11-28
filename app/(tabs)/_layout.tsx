@@ -1,16 +1,20 @@
+import React from 'react';
 import { Tabs } from 'expo-router';
-import { Home } from 'lucide-react-native';
+import { TabBar } from '@/components/TabBar';
+import { colors } from '@/lib/theme';
 
 export default function TabLayout() {
   return (
-    <Tabs>
-      <Tabs.Screen
-        name="index"
-        options={{
-          title: 'Home',
-          tabBarIcon: ({ color, size }) => <Home color={color} size={size} />,
-        }}
-      />
+    <Tabs
+      tabBar={(props) => <TabBar {...props} />}
+      screenOptions={{
+        headerShown: false,
+        sceneStyle: { backgroundColor: colors.bg },
+      }}
+    >
+      <Tabs.Screen name="index" options={{ title: 'My Plan' }} />
+      <Tabs.Screen name="nutrition" options={{ title: 'Nutrition' }} />
+      <Tabs.Screen name="workouts" options={{ title: 'Workouts' }} />
     </Tabs>
   );
 }
