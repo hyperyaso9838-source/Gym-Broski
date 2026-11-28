@@ -53,6 +53,29 @@ export default function NutritionScreen() {
     [logs]
   );
 
+  const week = useMemo(() => {
+    const days: { key: string; label: string; total: number; isToday: boolean }[] = [];
+    for (let offset = 6; offset >= 0; offset -= 1) {
+      const date = new Date();
+      date.setDate(date.getDate() - offset);
+      const key = dateKey(date);
+      const total = data.foodLogs
+        .filter((entry) => entry.dateKey === key)
+        .reduce((sum, entry) => sum + entry.calories, 0);
+      days.push({
+        key,
+        label: date.toLocaleDateString(undefined, { weekday: 'narrow' }),
+        total,
+        isToday: offset === 0,
+      });
+    }
+    return days;
+  }, [data.foodLogs]);
+
+  const weekAverage = Math.round(
+    week.reduce((sum, day) => sum + day.total, 0) / week.length
+  );
+
   if (!plan) {
     if (ready) return <PlanMissing />;
     return (
@@ -211,6 +234,53 @@ export default function NutritionScreen() {
           >
             <Plus size={16} color={colors.carbs} />
           </Pressable>
+        </View>
+      </Card>
+
+      <Card style={styles.weekCard}>
+        <View style={styles.weekHeader}>
+          <View style={styles.weekHeaderText}>
+            <AppText variant="h3">This week</AppText>
+            <AppText variant="caption" tone="faint">
+              Avg {formatNumber(weekAverage)} kcal / day
+            </AppText>
+          </View>
+          <AppText variant="caption" tone="faint">
+            Target {formatNumber(plan.calorieTarget)}
+          </AppText>
+        </View>
+        <View style={styles.weekChart}>
+          {week.map((day) => {
+            const ratio = plan.calorieTarget > 0 ? day.total / plan.calorieTarget : 0;
+            const barHeight = Math.max(4, Math.min(1.15, ratio) * 72);
+            const over = day.total > plan.calorieTarget;
+            return (
+              <View key={day.key} style={styles.weekCol}>
+                <View style={styles.weekBarTrack}>
+                  <View
+                    style={[
+                      styles.weekBar,
+                      {
+                        height: barHeight,
+                        backgroundColor: over
+                          ? colors.danger
+                          : day.isToday
+                            ? colors.accent
+                            : colors.accentDim,
+                      },
+                    ]}
+                  />
+                </View>
+                <AppText
+                  variant="caption"
+                  tone={day.isToday ? 'accent' : 'faint'}
+                  style={styles.weekDay}
+                >
+                  {day.label}
+                </AppText>
+              </View>
+            );
+          })}
         </View>
       </Card>
 
@@ -396,6 +466,29 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(91,168,255,0.12)',
     borderColor: 'rgba(91,168,255,0.25)',
   },
+  weekCard: { marginTop: spacing.md, gap: spacing.md },
+  weekHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: spacing.md,
+  },
+  weekHeaderText: { gap: 2 },
+  weekChart: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'space-between',
+    gap: spacing.xs,
+  },
+  weekCol: { flex: 1, alignItems: 'center', gap: spacing.xs },
+  weekBarTrack: {
+    height: 80,
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    alignSelf: 'stretch',
+  },
+  weekBar: { width: 16, borderRadius: 5 },
+  weekDay: { fontSize: 10, fontWeight: '700' },
   mealsHeader: {
     flexDirection: 'row',
     alignItems: 'center',

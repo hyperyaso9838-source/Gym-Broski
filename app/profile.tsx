@@ -8,6 +8,7 @@ import {
   LogOut,
   Pencil,
   RotateCcw,
+  Scale,
   ShieldCheck,
   Sparkles,
   User,
@@ -17,6 +18,7 @@ import { colors, radius, spacing } from '@/lib/theme';
 import { AppText } from '@/components/AppText';
 import { Card } from '@/components/Card';
 import { Button } from '@/components/Button';
+import { Input } from '@/components/Input';
 import { Segmented } from '@/components/Segmented';
 import { ACTIVITY_LABELS } from '@/lib/nutrition';
 import { Unit } from '@/lib/types';
@@ -24,9 +26,12 @@ import { formatNumber, titleCase } from '@/lib/utils';
 import { haptic } from '@/lib/haptics';
 
 export default function ProfileScreen() {
-  const { data, session, setUnit, signOut, resetDemo } = useApp();
+  const { data, session, setUnit, signOut, resetDemo, updateWeight } = useApp();
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [weightInput, setWeightInput] = useState(
+    data.profile ? String(data.profile.weightKg) : ''
+  );
 
   const profile = data.profile;
   const plan = data.plan;
@@ -48,6 +53,12 @@ export default function ProfileScreen() {
     haptic('medium');
     await resetDemo();
     setConfirmReset(false);
+  };
+
+  const saveWeight = () => {
+    const value = Number(weightInput.replace(',', '.'));
+    haptic('light');
+    updateWeight(value);
   };
 
   return (
@@ -185,6 +196,40 @@ export default function ProfileScreen() {
               </View>
               <ArrowRight size={17} color={colors.textFaint} />
             </Pressable>
+
+            <Card style={styles.weightCard}>
+              <View style={styles.weightHeader}>
+                <View style={styles.weightIcon}>
+                  <Scale size={17} color={colors.accent} />
+                </View>
+                <View style={styles.weightText}>
+                  <AppText variant="body" style={styles.preferenceTitle}>
+                    Update weight
+                  </AppText>
+                  <AppText variant="caption" tone="faint">
+                    Recalculates BMI, calories, macros, and meals
+                  </AppText>
+                </View>
+              </View>
+              <View style={styles.weightRow}>
+                <Input
+                  label="Current weight (kg)"
+                  value={weightInput}
+                  onChangeText={setWeightInput}
+                  keyboardType="decimal-pad"
+                  inputMode="decimal"
+                  placeholder="76"
+                  containerStyle={styles.weightInput}
+                />
+                <Button
+                  label="Save"
+                  size="md"
+                  fullWidth={false}
+                  onPress={saveWeight}
+                  style={styles.weightSave}
+                />
+              </View>
+            </Card>
           </>
         ) : null}
 
@@ -447,6 +492,20 @@ const styles = StyleSheet.create({
   },
   editText: { flex: 1, gap: 2 },
   editTitle: { fontWeight: '700' },
+  weightCard: { gap: spacing.md },
+  weightHeader: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  weightIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    backgroundColor: colors.accentSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  weightText: { flex: 1, gap: 2 },
+  weightRow: { flexDirection: 'row', alignItems: 'flex-end', gap: spacing.sm },
+  weightInput: { flex: 1 },
+  weightSave: { minWidth: 96, marginBottom: 2 },
   sectionLabel: { marginTop: spacing.lg, marginLeft: 2 },
   preferenceCard: {
     flexDirection: 'row',

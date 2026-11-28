@@ -30,7 +30,9 @@ import { buildPlan } from './nutrition';
 import {
   ExerciseLog,
   FoodEntry,
+  FoodItem,
   MealType,
+  PlannedMeal,
   Profile,
   SessionUser,
   Unit,
@@ -78,7 +80,10 @@ interface AppContextValue {
   removeFood: (id: string) => void;
   addWater: (delta: number) => void;
   setUnit: (unit: Unit) => void;
-  toggleFavorite: (id: string) => void;
+  toggleFavorite: (item: FoodItem) => void;
+  addRecentSearch: (term: string) => void;
+  logPlannedMeal: (meal: PlannedMeal) => FoodEntry;
+  updateWeight: (weightKg: number) => void;
   startWorkout: (name: string, exercises: ExerciseLog[]) => WorkoutSession;
   updateActiveSession: (updater: (session: WorkoutSession) => WorkoutSession) => void;
   finishWorkout: (durationSec: number) => WorkoutSession | null;
@@ -263,15 +268,69 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const toggleFavorite = useCallback(
-    (id: string) => {
+    (item: FoodItem) => {
+      updateData((prev) => {
+        const exists = prev.favoriteItems.some((f) => f.id === item.id);
+        const favoriteItems = exists
+          ? prev.favoriteItems.filter((f) => f.id !== item.id)
+          : [item, ...prev.favoriteItems].slice(0, 60);
+        return {
+          ...prev,
+          favoriteItems,
+          favoriteFoods: favoriteItems.map((f) => f.id),
+        };
+      });
+    },
+    [updateData]
+  );
+
+  const addRecentSearch = useCallback(
+    (term: string) => {
+      const clean = term.trim();
+      if (clean.length < 2) return;
       updateData((prev) => ({
         ...prev,
-        favoriteFoods: prev.favoriteFoods.includes(id)
-          ? prev.favoriteFoods.filter((f) => f !== id)
-          : [...prev.favoriteFoods, id],
+        recentSearches: [
+          clean,
+          ...prev.recentSearches.filter(
+            (entry) => entry.toLowerCase() !== clean.toLowerCase()
+          ),
+        ].slice(0, 8),
       }));
     },
     [updateData]
+  );
+
+  const logPlannedMeal = useCallback(
+    (meal: PlannedMeal): FoodEntry =>
+      addFood({
+        name: meal.name,
+        meal: meal.type,
+        serving: meal.serving,
+        calories: meal.calories,
+        protein: meal.protein,
+        carbs: meal.carbs,
+        fat: meal.fat,
+        source: 'local',
+      }),
+    [addFood]
+  );
+
+  const updateWeight = useCallback(
+    (weightKg: number) => {
+      const safe = Math.round(weightKg * 10) / 10;
+      if (!Number.isFinite(safe) || safe < 35 || safe > 250) {
+        showToast('Enter a weight between 35 and 250 kg.', 'error');
+        return;
+      }
+      updateData((prev) => {
+        if (!prev.profile) return prev;
+        const profile: Profile = { ...prev.profile, weightKg: safe };
+        return { ...prev, profile, plan: buildPlan(profile) };
+      });
+      showToast('Plan updated for your new weight.', 'success');
+    },
+    [showToast, updateData]
   );
 
   const startWorkout = useCallback(
@@ -383,6 +442,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       addWater,
       setUnit,
       toggleFavorite,
+      addRecentSearch,
+      logPlannedMeal,
+      updateWeight,
       startWorkout,
       updateActiveSession,
       finishWorkout,
@@ -406,6 +468,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       addWater,
       setUnit,
       toggleFavorite,
+      addRecentSearch,
+      logPlannedMeal,
+      updateWeight,
       startWorkout,
       updateActiveSession,
       finishWorkout,

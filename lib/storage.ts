@@ -14,6 +14,8 @@ export const emptyUserData: UserData = {
   unit: 'kg',
   activeSession: null,
   favoriteFoods: [],
+  favoriteItems: [],
+  recentSearches: [],
 };
 
 export async function loadJSON<T>(key: string, fallback: T): Promise<T> {

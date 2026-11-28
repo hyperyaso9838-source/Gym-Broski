@@ -18,6 +18,7 @@ import {
   Clock,
   Dumbbell,
   Flame,
+  Minus,
   Plus,
   Search,
   Trash2,
@@ -66,6 +67,7 @@ export default function ActiveWorkoutScreen() {
   const [discardConfirm, setDiscardConfirm] = useState(false);
   const [summary, setSummary] = useState<WorkoutSession | null>(null);
   const [settled, setSettled] = useState(false);
+  const [rest, setRest] = useState(0);
 
   useEffect(() => {
     const id = setTimeout(() => setSettled(true), 700);
@@ -94,6 +96,20 @@ export default function ActiveWorkoutScreen() {
     volume,
     data.profile?.weightKg ?? 70
   );
+
+  useEffect(() => {
+    if (rest <= 0) return;
+    const id = setTimeout(() => {
+      if (rest === 1) haptic('success');
+      setRest((value) => Math.max(0, value - 1));
+    }, 1000);
+    return () => clearTimeout(id);
+  }, [rest]);
+
+  const startRest = (seconds = 60) => {
+    haptic('light');
+    setRest(seconds);
+  };
 
   const updateSet = (exerciseId: string, setId: string, patch: Partial<SetEntry>) => {
     updateActiveSession((session) => ({
@@ -131,6 +147,7 @@ export default function ActiveWorkoutScreen() {
         };
       }),
     }));
+    startRest(60);
   };
 
   const removeSet = (exerciseId: string, setId: string) => {
@@ -284,6 +301,17 @@ export default function ActiveWorkoutScreen() {
                 })}
               </AppText>
             </View>
+            <Pressable
+              onPress={() => startRest(60)}
+              accessibilityRole="button"
+              accessibilityLabel="Start a 60 second rest timer"
+              style={styles.restButton}
+            >
+              <Clock size={14} color={colors.accent} />
+              <AppText variant="caption" tone="accent" style={styles.restButtonText}>
+                Rest 60s
+              </AppText>
+            </Pressable>
           </View>
 
           <View style={styles.liveStats}>
@@ -393,6 +421,14 @@ export default function ActiveWorkoutScreen() {
         </ScrollView>
 
         <View style={styles.footer}>
+          {rest > 0 ? (
+            <RestBar
+              remaining={rest}
+              onAdd={() => setRest((value) => Math.min(600, value + 15))}
+              onSub={() => setRest((value) => Math.max(0, value - 15))}
+              onSkip={() => setRest(0)}
+            />
+          ) : null}
           {discardConfirm ? (
             <View style={styles.discardBar}>
               <AppText variant="small" tone="muted" style={styles.discardText}>
@@ -537,6 +573,64 @@ function LiveStat({
       <AppText variant="small" style={styles.liveStatValue}>
         {value}
       </AppText>
+    </View>
+  );
+}
+
+function RestBar({
+  remaining,
+  onAdd,
+  onSub,
+  onSkip,
+}: {
+  remaining: number;
+  onAdd: () => void;
+  onSub: () => void;
+  onSkip: () => void;
+}) {
+  return (
+    <View style={styles.restBar}>
+      <View style={styles.restInfo}>
+        <View style={styles.restIcon}>
+          <Clock size={16} color={colors.accent} />
+        </View>
+        <View style={styles.restInfoText}>
+          <AppText variant="caption" tone="faint" style={styles.restLabel}>
+            REST
+          </AppText>
+          <AppText variant="h3" style={styles.restTime}>
+            {formatDuration(remaining)}
+          </AppText>
+        </View>
+      </View>
+      <View style={styles.restActions}>
+        <Pressable
+          onPress={onSub}
+          accessibilityRole="button"
+          accessibilityLabel="Reduce rest by 15 seconds"
+          style={styles.restChip}
+        >
+          <Minus size={14} color={colors.textMuted} />
+        </Pressable>
+        <Pressable
+          onPress={onAdd}
+          accessibilityRole="button"
+          accessibilityLabel="Add 15 seconds of rest"
+          style={styles.restChip}
+        >
+          <Plus size={14} color={colors.textMuted} />
+        </Pressable>
+        <Pressable
+          onPress={onSkip}
+          accessibilityRole="button"
+          accessibilityLabel="Skip rest"
+          style={[styles.restChip, styles.restSkip]}
+        >
+          <AppText variant="caption" tone="accent" style={styles.restSkipText}>
+            Skip
+          </AppText>
+        </Pressable>
+      </View>
     </View>
   );
 }
@@ -854,8 +948,58 @@ const styles = StyleSheet.create({
     maxWidth: layout.maxWidth,
     alignSelf: 'center',
   },
-  titleRow: { flexDirection: 'row', alignItems: 'center' },
+  titleRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
   titleText: { flex: 1, gap: 2 },
+  restButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: colors.accentSoft,
+    borderWidth: 1,
+    borderColor: 'rgba(201,245,63,0.3)',
+    borderRadius: radius.pill,
+    paddingVertical: 8,
+    paddingHorizontal: spacing.md,
+  },
+  restButtonText: { fontWeight: '700' },
+  restBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.md,
+    backgroundColor: colors.card,
+    borderWidth: 1,
+    borderColor: 'rgba(201,245,63,0.3)',
+    borderRadius: radius.md,
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.md,
+    marginBottom: spacing.md,
+  },
+  restInfo: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  restIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 11,
+    backgroundColor: colors.accentSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  restInfoText: { gap: 0 },
+  restLabel: { fontSize: 9, fontWeight: '800', letterSpacing: 0.8 },
+  restTime: { fontVariant: ['tabular-nums'] },
+  restActions: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  restChip: {
+    width: 38,
+    height: 36,
+    borderRadius: 9,
+    backgroundColor: colors.cardAlt,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  restSkip: { width: 'auto', paddingHorizontal: spacing.md },
+  restSkipText: { fontWeight: '700' },
   liveStats: {
     flexDirection: 'row',
     gap: spacing.xs,

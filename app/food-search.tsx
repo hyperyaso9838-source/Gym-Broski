@@ -11,10 +11,12 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams } from 'expo-router';
 import {
   AlertCircle,
+  Clock,
   Globe2,
   PenLine,
   Plus,
   Search,
+  Star,
   X,
 } from 'lucide-react-native';
 import { useApp } from '@/lib/store';
@@ -39,7 +41,7 @@ function defaultMeal(): MealType {
 
 export default function FoodSearchScreen() {
   const params = useLocalSearchParams<{ meal?: string }>();
-  const { addFood, showToast } = useApp();
+  const { data, addFood, showToast, toggleFavorite, addRecentSearch } = useApp();
 
   const initialMeal = useMemo<MealType>(() => {
     const candidate = params.meal as MealType | undefined;
@@ -62,6 +64,18 @@ export default function FoodSearchScreen() {
   const requestId = useRef(0);
 
   const localResults = useMemo(() => searchLocalFoods(query, 18), [query]);
+
+  const favorites = data.favoriteItems;
+  const favoriteIds = useMemo(
+    () => new Set(favorites.map((item) => item.id)),
+    [favorites]
+  );
+  const recent = data.recentSearches;
+
+  const popularLocal = useMemo(
+    () => (query.trim() ? localResults : localResults.filter((item) => !favoriteIds.has(item.id))),
+    [localResults, query, favoriteIds]
+  );
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -103,6 +117,7 @@ export default function FoodSearchScreen() {
 
   const logItem = (item: FoodItem) => {
     haptic('success');
+    addRecentSearch(query.trim() || item.name);
     addFood({
       name: item.name,
       meal,
@@ -318,16 +333,65 @@ export default function FoodSearchScreen() {
             </Pressable>
           )}
 
+          {!query.trim() && favorites.length > 0 ? (
+            <>
+              <View style={styles.sectionHeader}>
+                <View style={styles.globalTitle}>
+                  <Star size={15} color={colors.accent} fill={colors.accent} />
+                  <AppText variant="h3">Favorites</AppText>
+                </View>
+                <AppText variant="caption" tone="faint">
+                  {favorites.length} saved
+                </AppText>
+              </View>
+              <View style={styles.resultList}>
+                {favorites.map((item) => (
+                  <FoodRow
+                    key={item.id}
+                    item={item}
+                    favorite
+                    onPress={() => logItem(item)}
+                    onToggleFavorite={() => toggleFavorite(item)}
+                  />
+                ))}
+              </View>
+            </>
+          ) : null}
+
+          {!query.trim() && recent.length > 0 ? (
+            <View style={styles.recentBlock}>
+              <AppText variant="label" tone="muted" style={styles.recentLabel}>
+                Recent searches
+              </AppText>
+              <View style={styles.recentWrap}>
+                {recent.map((term) => (
+                  <Pressable
+                    key={term}
+                    onPress={() => setQuery(term)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Search ${term}`}
+                    style={styles.recentChip}
+                  >
+                    <Clock size={12} color={colors.textFaint} />
+                    <AppText variant="caption" tone="muted" style={styles.recentChipText}>
+                      {term}
+                    </AppText>
+                  </Pressable>
+                ))}
+              </View>
+            </View>
+          ) : null}
+
           <View style={styles.sectionHeader}>
             <AppText variant="h3">
               {query.trim() ? 'Your matches' : 'Popular foods'}
             </AppText>
             <AppText variant="caption" tone="faint">
-              {localResults.length} local
+              {popularLocal.length} local
             </AppText>
           </View>
 
-          {localResults.length === 0 && query.trim().length >= 2 ? (
+          {popularLocal.length === 0 && query.trim().length >= 2 ? (
             <View style={styles.inlineEmpty}>
               <AppText variant="small" tone="muted">
                 No local match for “{query.trim()}”. Check the global results below.
@@ -335,8 +399,14 @@ export default function FoodSearchScreen() {
             </View>
           ) : (
             <View style={styles.resultList}>
-              {localResults.map((item) => (
-                <FoodRow key={item.id} item={item} onPress={() => logItem(item)} />
+              {popularLocal.map((item) => (
+                <FoodRow
+                  key={item.id}
+                  item={item}
+                  favorite={favoriteIds.has(item.id)}
+                  onPress={() => logItem(item)}
+                  onToggleFavorite={() => toggleFavorite(item)}
+                />
               ))}
             </View>
           )}
@@ -385,7 +455,13 @@ export default function FoodSearchScreen() {
               {!globalLoading && remoteFiltered.length > 0 ? (
                 <View style={styles.resultList}>
                   {remoteFiltered.map((item) => (
-                    <FoodRow key={item.id} item={item} onPress={() => logItem(item)} />
+                    <FoodRow
+                      key={item.id}
+                      item={item}
+                      favorite={favoriteIds.has(item.id)}
+                      onPress={() => logItem(item)}
+                      onToggleFavorite={() => toggleFavorite(item)}
+                    />
                   ))}
                 </View>
               ) : null}
@@ -421,43 +497,69 @@ export default function FoodSearchScreen() {
   );
 }
 
-function FoodRow({ item, onPress }: { item: FoodItem; onPress: () => void }) {
+function FoodRow({
+  item,
+  favorite,
+  onPress,
+  onToggleFavorite,
+}: {
+  item: FoodItem;
+  favorite: boolean;
+  onPress: () => void;
+  onToggleFavorite: () => void;
+}) {
   return (
-    <Pressable
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityLabel={`Log ${item.name}, ${item.calories} calories`}
-      style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
-    >
-      <View style={[styles.rowBadge, item.source === 'global' && styles.rowBadgeGlobal]}>
-        <AppText variant="caption" tone="accent" style={styles.rowBadgeText}>
-          {item.source === 'global' ? 'WEB' : 'LOCAL'}
-        </AppText>
-      </View>
-      <View style={styles.rowText}>
-        <AppText variant="small" style={styles.rowName} numberOfLines={1}>
-          {item.name}
-        </AppText>
-        <AppText variant="caption" tone="faint" numberOfLines={1}>
-          {item.brand ? `${item.brand} · ` : ''}
-          {item.serving}
-        </AppText>
-        <AppText variant="caption" tone="muted" style={styles.rowMacros}>
-          {item.protein}P · {item.carbs}C · {item.fat}F
-        </AppText>
-      </View>
-      <View style={styles.rowRight}>
-        <AppText variant="h3" style={styles.rowKcal}>
-          {item.calories}
-        </AppText>
-        <AppText variant="caption" tone="faint">
-          kcal
-        </AppText>
-      </View>
-      <View style={styles.rowAdd}>
-        <Plus size={16} color={colors.accent} />
-      </View>
-    </Pressable>
+    <View style={styles.row}>
+      <Pressable
+        onPress={onPress}
+        accessibilityRole="button"
+        accessibilityLabel={`Log ${item.name}, ${item.calories} calories`}
+        style={({ pressed }) => [styles.rowMain, pressed && styles.rowPressed]}
+      >
+        <View style={[styles.rowBadge, item.source === 'global' && styles.rowBadgeGlobal]}>
+          <AppText variant="caption" tone="accent" style={styles.rowBadgeText}>
+            {item.source === 'global' ? 'WEB' : 'LOCAL'}
+          </AppText>
+        </View>
+        <View style={styles.rowText}>
+          <AppText variant="small" style={styles.rowName} numberOfLines={1}>
+            {item.name}
+          </AppText>
+          <AppText variant="caption" tone="faint" numberOfLines={1}>
+            {item.brand ? `${item.brand} · ` : ''}
+            {item.serving}
+          </AppText>
+          <AppText variant="caption" tone="muted" style={styles.rowMacros}>
+            {item.protein}P · {item.carbs}C · {item.fat}F
+          </AppText>
+        </View>
+        <View style={styles.rowRight}>
+          <AppText variant="h3" style={styles.rowKcal}>
+            {item.calories}
+          </AppText>
+          <AppText variant="caption" tone="faint">
+            kcal
+          </AppText>
+        </View>
+        <View style={styles.rowAdd}>
+          <Plus size={16} color={colors.accent} />
+        </View>
+      </Pressable>
+      <Pressable
+        onPress={onToggleFavorite}
+        accessibilityRole="button"
+        accessibilityState={{ selected: favorite }}
+        accessibilityLabel={favorite ? `Remove ${item.name} from favorites` : `Save ${item.name} to favorites`}
+        hitSlop={6}
+        style={styles.starButton}
+      >
+        <Star
+          size={16}
+          color={favorite ? colors.accent : colors.textFaint}
+          fill={favorite ? colors.accent : 'transparent'}
+        />
+      </Pressable>
+    </View>
   );
 }
 
@@ -552,7 +654,7 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.md,
+    gap: spacing.xs,
     backgroundColor: colors.card,
     borderWidth: 1,
     borderColor: colors.border,
@@ -560,7 +662,36 @@ const styles = StyleSheet.create({
     padding: spacing.md,
     minHeight: 74,
   },
-  rowPressed: { backgroundColor: colors.cardAlt, borderColor: colors.borderStrong },
+  rowMain: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    borderRadius: radius.sm,
+  },
+  rowPressed: { opacity: 0.7 },
+  starButton: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  recentBlock: { marginBottom: spacing.md },
+  recentLabel: { marginBottom: spacing.sm, marginLeft: 2 },
+  recentWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+  recentChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: colors.card,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.pill,
+    paddingVertical: 7,
+    paddingHorizontal: spacing.md,
+  },
+  recentChipText: { fontWeight: '600' },
   rowBadge: {
     width: 40,
     height: 40,

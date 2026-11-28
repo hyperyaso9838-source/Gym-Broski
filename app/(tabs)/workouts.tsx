@@ -34,6 +34,7 @@ import {
   round,
   timeAgo,
   todayIndex,
+  dateKey,
 } from '@/lib/utils';
 import { logsFromDay } from '@/lib/workout';
 import { haptic } from '@/lib/haptics';
@@ -59,6 +60,38 @@ export default function WorkoutsScreen() {
       volume: week.reduce((sum, session) => sum + session.volume, 0),
       calories: week.reduce((sum, session) => sum + session.caloriesBurned, 0),
     };
+  }, [data.sessions]);
+
+  const consistency = useMemo(() => {
+    const byDay = new Map<string, number>();
+    for (const session of data.sessions) {
+      const key = dateKey(new Date(session.startedAt));
+      byDay.set(key, (byDay.get(key) ?? 0) + session.volume);
+    }
+
+    const series: { key: string; label: string; volume: number; isToday: boolean }[] = [];
+    for (let offset = 6; offset >= 0; offset -= 1) {
+      const date = new Date();
+      date.setDate(date.getDate() - offset);
+      const key = dateKey(date);
+      series.push({
+        key,
+        label: date.toLocaleDateString(undefined, { weekday: 'narrow' }),
+        volume: byDay.get(key) ?? 0,
+        isToday: offset === 0,
+      });
+    }
+
+    let streak = 0;
+    const cursor = new Date();
+    if (!byDay.has(dateKey(cursor))) cursor.setDate(cursor.getDate() - 1);
+    while (byDay.has(dateKey(cursor)) && streak < 365) {
+      streak += 1;
+      cursor.setDate(cursor.getDate() - 1);
+    }
+
+    const maxVolume = Math.max(1, ...series.map((day) => day.volume));
+    return { series, streak, maxVolume };
   }, [data.sessions]);
 
   const begin = (label: string, exercises: ReturnType<typeof logsFromDay>) => {
@@ -242,6 +275,64 @@ export default function WorkoutsScreen() {
           </AppText>
         </View>
       </View>
+
+      <Card style={styles.consistencyCard}>
+        <View style={styles.consistencyHeader}>
+          <View style={styles.streakBox}>
+            <View style={styles.streakIcon}>
+              <Flame size={16} color={colors.fat} />
+            </View>
+            <View style={styles.streakText}>
+              <AppText variant="h2" style={styles.streakValue}>
+                {consistency.streak}
+              </AppText>
+              <AppText variant="caption" tone="faint">
+                day streak
+              </AppText>
+            </View>
+          </View>
+          <View style={styles.consistencyMeta}>
+            <AppText variant="caption" tone="muted">
+              Last 7 days
+            </AppText>
+            <AppText variant="caption" tone="faint">
+              Volume lifted
+            </AppText>
+          </View>
+        </View>
+        <View style={styles.volumeChart}>
+          {consistency.series.map((day) => {
+            const barHeight = Math.max(4, (day.volume / consistency.maxVolume) * 60);
+            return (
+              <View key={day.key} style={styles.volumeCol}>
+                <View style={styles.volumeBarTrack}>
+                  <View
+                    style={[
+                      styles.volumeBar,
+                      {
+                        height: barHeight,
+                        backgroundColor:
+                          day.volume > 0
+                            ? day.isToday
+                              ? colors.accent
+                              : colors.accentDim
+                            : colors.cardHigh,
+                      },
+                    ]}
+                  />
+                </View>
+                <AppText
+                  variant="caption"
+                  tone={day.isToday ? 'accent' : 'faint'}
+                  style={styles.volumeDay}
+                >
+                  {day.label}
+                </AppText>
+              </View>
+            );
+          })}
+        </View>
+      </Card>
 
       <View style={styles.sectionHeader}>
         <AppText variant="h3">History</AppText>
@@ -510,6 +601,40 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   statValue: { fontSize: 20, fontVariant: ['tabular-nums'] },
+  consistencyCard: { marginTop: spacing.md, gap: spacing.md },
+  consistencyHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.md,
+  },
+  streakBox: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  streakIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    backgroundColor: 'rgba(255,206,92,0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  streakText: { gap: 0 },
+  streakValue: { fontVariant: ['tabular-nums'], lineHeight: 26 },
+  consistencyMeta: { alignItems: 'flex-end', gap: 2 },
+  volumeChart: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'space-between',
+    gap: spacing.xs,
+  },
+  volumeCol: { flex: 1, alignItems: 'center', gap: spacing.xs },
+  volumeBarTrack: {
+    height: 64,
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    alignSelf: 'stretch',
+  },
+  volumeBar: { width: 14, borderRadius: 5 },
+  volumeDay: { fontSize: 10, fontWeight: '700' },
   sectionHeader: {
     flexDirection: 'row',
     alignItems: 'center',

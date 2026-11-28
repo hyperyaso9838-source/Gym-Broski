@@ -4,6 +4,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
 import {
   ArrowRight,
+  Check,
   ChevronDown,
   ChevronUp,
   Droplets,
@@ -12,6 +13,7 @@ import {
   Moon,
   Pencil,
   Play,
+  Plus,
   Settings2,
   ShieldCheck,
   Sparkles,
@@ -25,7 +27,7 @@ import { Screen } from '@/components/Screen';
 import { Skeleton } from '@/components/Skeleton';
 import { PlanMissing } from '@/components/PlanMissing';
 import { ExerciseLog, MealType, WorkoutDay } from '@/lib/types';
-import { formatNumber, todayIndex, uid, friendlyDate } from '@/lib/utils';
+import { formatNumber, todayIndex, uid, friendlyDate, dateKey } from '@/lib/utils';
 import { haptic } from '@/lib/haptics';
 
 const MEAL_ICON: Record<MealType, string> = {
@@ -69,7 +71,7 @@ function estimateMinutes(day: WorkoutDay): number {
 }
 
 export default function PlanScreen() {
-  const { data, session, startWorkout, ready } = useApp();
+  const { data, session, startWorkout, logPlannedMeal, showToast, ready } = useApp();
   const [expanded, setExpanded] = useState<number | null>(todayIndex());
 
   const today = todayIndex();
@@ -90,6 +92,15 @@ export default function PlanScreen() {
       { calories: 0, protein: 0, carbs: 0, fat: 0 }
     );
   }, [diet]);
+
+  const loggedMeals = useMemo(() => {
+    const todayKey = dateKey();
+    const set = new Set<string>();
+    for (const entry of data.foodLogs) {
+      if (entry.dateKey === todayKey) set.add(`${entry.meal}|${entry.name}`);
+    }
+    return set;
+  }, [data.foodLogs]);
 
   const beginWorkout = () => {
     haptic('medium');
@@ -339,34 +350,56 @@ export default function PlanScreen() {
         onAction={() => router.navigate('/nutrition')}
       />
       <Card style={styles.mealsCard}>
-        {diet?.meals.map((meal) => (
-          <View key={meal.type} style={styles.mealRow}>
-            <View style={styles.mealIcon}>
-              <AppText variant="caption" tone="accent" style={styles.mealIconText}>
-                {MEAL_ICON[meal.type]}
-              </AppText>
+        {diet?.meals.map((meal) => {
+          const logged = loggedMeals.has(`${meal.type}|${meal.name}`);
+          return (
+            <View key={meal.type} style={styles.mealRow}>
+              <View style={styles.mealIcon}>
+                <AppText variant="caption" tone="accent" style={styles.mealIconText}>
+                  {MEAL_ICON[meal.type]}
+                </AppText>
+              </View>
+              <View style={styles.mealText}>
+                <AppText variant="caption" tone="faint">
+                  {meal.type}
+                </AppText>
+                <AppText variant="body" style={styles.mealName} numberOfLines={1}>
+                  {meal.name}
+                </AppText>
+                <AppText variant="caption" tone="faint">
+                  {meal.serving}
+                </AppText>
+              </View>
+              <View style={styles.mealKcal}>
+                <AppText variant="small" style={styles.mealKcalValue}>
+                  {meal.calories}
+                </AppText>
+                <AppText variant="caption" tone="faint">
+                  kcal
+                </AppText>
+              </View>
+              {logged ? (
+                <View style={styles.mealLogged} accessibilityLabel={`${meal.name} logged`}>
+                  <Check size={15} color={colors.success} strokeWidth={3} />
+                </View>
+              ) : (
+                <Pressable
+                  onPress={() => {
+                    haptic('light');
+                    logPlannedMeal(meal);
+                    showToast(`${meal.name} added to ${meal.type}.`, 'success');
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Log ${meal.name} to ${meal.type}`}
+                  hitSlop={6}
+                  style={styles.mealAdd}
+                >
+                  <Plus size={16} color={colors.accent} />
+                </Pressable>
+              )}
             </View>
-            <View style={styles.mealText}>
-              <AppText variant="caption" tone="faint">
-                {meal.type}
-              </AppText>
-              <AppText variant="body" style={styles.mealName} numberOfLines={1}>
-                {meal.name}
-              </AppText>
-              <AppText variant="caption" tone="faint">
-                {meal.serving}
-              </AppText>
-            </View>
-            <View style={styles.mealKcal}>
-              <AppText variant="small" style={styles.mealKcalValue}>
-                {meal.calories}
-              </AppText>
-              <AppText variant="caption" tone="faint">
-                kcal
-              </AppText>
-            </View>
-          </View>
-        ))}
+          );
+        })}
         <View style={styles.mealTotal}>
           <AppText variant="small" tone="muted">
             Planned total
@@ -753,6 +786,22 @@ const styles = StyleSheet.create({
   mealName: { fontWeight: '600' },
   mealKcal: { alignItems: 'flex-end' },
   mealKcalValue: { fontWeight: '700', fontVariant: ['tabular-nums'] },
+  mealAdd: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    backgroundColor: colors.accentSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  mealLogged: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    backgroundColor: colors.successSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   mealTotal: {
     flexDirection: 'row',
     alignItems: 'center',

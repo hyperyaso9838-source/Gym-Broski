@@ -1,4 +1,5 @@
 import { buildPlan } from './nutrition';
+import { getFoodById } from './foodDb';
 import { UserData, Profile, WorkoutSession } from './types';
 import { dateKey, uid } from './utils';
 import { summarizeSession } from './workout';
@@ -206,6 +207,11 @@ export function createDemoData(): UserData {
     },
   ]);
 
+  const favoriteFoods = ['grilled-chicken-breast', 'banana', 'greek-yogurt'];
+  const favoriteItems = favoriteFoods
+    .map((id) => getFoodById(id))
+    .filter((item): item is NonNullable<typeof item> => Boolean(item));
+
   return {
     profile: DEMO_PROFILE,
     plan,
@@ -214,6 +220,8 @@ export function createDemoData(): UserData {
     water: 5,
     unit: 'kg',
     activeSession: null,
-    favoriteFoods: ['grilled-chicken-breast', 'banana', 'greek-yogurt'],
+    favoriteFoods,
+    favoriteItems,
+    recentSearches: ['paneer tikka', 'pad thai'],
   };
 }

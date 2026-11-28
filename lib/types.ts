@@ -204,4 +204,6 @@ export interface UserData {
   unit: Unit;
   activeSession: WorkoutSession | null;
   favoriteFoods: string[];
+  favoriteItems: FoodItem[];
+  recentSearches: string[];
 }
