@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -182,7 +184,11 @@ export function ExercisePicker({
           onPress={onClose}
           accessibilityLabel="Close exercise picker"
         />
-        <View style={styles.modalSheet}>
+        <KeyboardAvoidingView
+          style={styles.modalAvoid}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
+          <View style={styles.modalSheet}>
           <View style={styles.modalHandle} />
           <View style={styles.modalHeader}>
             <View style={styles.headerText}>
@@ -421,7 +427,8 @@ export function ExercisePicker({
               </ScrollView>
             </View>
           </ScrollView>
-        </View>
+          </View>
+        </KeyboardAvoidingView>
       </View>
     </Modal>
   );
@@ -489,6 +496,7 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   modalDismiss: { flex: 1 },
+  modalAvoid: { width: '100%' },
   modalSheet: {
     maxHeight: '88%',
     backgroundColor: colors.bgSoft,
@@ -548,7 +556,7 @@ const styles = StyleSheet.create({
   filterText: { fontWeight: '600' },
   pickerList: {
     paddingHorizontal: spacing.xl,
-    paddingBottom: spacing.xxxl,
+    paddingBottom: 280,
     gap: spacing.sm,
   },
   pickerRow: {

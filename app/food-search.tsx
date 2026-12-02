@@ -349,7 +349,7 @@ export default function FoodSearchScreen() {
     <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
       <KeyboardAvoidingView
         style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
         <View style={styles.header}>
           <View style={styles.headerText}>
@@ -956,7 +956,7 @@ const styles = StyleSheet.create({
   quickCustomText: { fontWeight: '700' },
   scroll: {
     paddingHorizontal: layout.screenPadding,
-    paddingBottom: spacing.xxxl,
+    paddingBottom: 280,
     width: '100%',
     maxWidth: layout.maxWidth,
     alignSelf: 'center',

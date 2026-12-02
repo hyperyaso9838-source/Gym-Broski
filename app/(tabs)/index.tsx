@@ -264,14 +264,22 @@ export default function PlanScreen() {
             <View style={[styles.heroCta, isRest && styles.heroCtaRest]}>
               {isRest ? (
                 <ArrowRight size={16} color={colors.text} />
+              ) : workout && workout.exercises.length > 0 ? (
+                <Play size={15} color={colors.accent} fill={colors.accent} />
               ) : (
-                <Play size={15} color={colors.onAccent} fill={colors.onAccent} />
+                <ArrowRight size={16} color={colors.accent} />
               )}
               <AppText
                 variant="small"
                 style={[styles.heroCtaText, isRest && styles.heroCtaTextRest]}
               >
-                {active ? 'Resume' : isRest ? 'Browse' : 'Start'}
+                {active
+                  ? 'Resume'
+                  : isRest
+                    ? 'Browse'
+                    : workout && workout.exercises.length > 0
+                      ? 'Start'
+                      : 'Plan Week'}
               </AppText>
             </View>
           </View>
@@ -722,7 +730,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.borderStrong,
   },
-  heroCtaText: { color: colors.onAccent, fontWeight: '700' },
+  heroCtaText: { color: '#FFFFFF', fontWeight: '700' },
   heroCtaTextRest: { color: colors.text },
   statRow: {
     flexDirection: 'row',
