@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -13,6 +14,8 @@ import { router } from 'expo-router';
 import {
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Dumbbell,
   Flame,
@@ -51,6 +54,44 @@ import { haptic } from '@/lib/haptics';
 const MAX_WORKOUT_MINUTES = 300;
 const MAX_WORKOUT_SECONDS = MAX_WORKOUT_MINUTES * 60;
 
+interface ExerciseHistory {
+  previousSets: SetEntry[] | null;
+  bestWeight: number;
+  bestReps: number;
+}
+
+function findExerciseHistory(sessions: WorkoutSession[], name: string): ExerciseHistory {
+  const target = name.trim().toLowerCase();
+  const matches = sessions
+    .map((session) => ({
+      session,
+      log: session.exercises.find((ex) => ex.name.trim().toLowerCase() === target),
+    }))
+    .filter((entry): entry is { session: WorkoutSession; log: ExerciseLog } =>
+      Boolean(entry.log)
+    )
+    .sort(
+      (a, b) =>
+        new Date(b.session.endedAt ?? b.session.startedAt).getTime() -
+        new Date(a.session.endedAt ?? a.session.startedAt).getTime()
+    );
+
+  let bestWeight = 0;
+  let bestReps = 0;
+  for (const entry of matches) {
+    for (const set of entry.log.sets) {
+      bestWeight = Math.max(bestWeight, set.weight);
+      bestReps = Math.max(bestReps, set.reps);
+    }
+  }
+
+  return {
+    previousSets: matches[0]?.log.sets ?? null,
+    bestWeight,
+    bestReps,
+  };
+}
+
 export default function ActiveWorkoutScreen() {
   const {
     data,
@@ -69,6 +110,22 @@ export default function ActiveWorkoutScreen() {
   const [summary, setSummary] = useState<WorkoutSession | null>(null);
   const [settled, setSettled] = useState(false);
   const [rest, setRest] = useState(0);
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [removeTarget, setRemoveTarget] = useState<ExerciseLog | null>(null);
+
+  const toggleCollapsed = (exerciseId: string) => {
+    haptic('light');
+    setCollapsed((prev) => ({ ...prev, [exerciseId]: !prev[exerciseId] }));
+  };
+
+  const historyByName = useMemo(() => {
+    const map = new Map<string, ExerciseHistory>();
+    for (const exercise of active?.exercises ?? []) {
+      const key = exercise.name.trim().toLowerCase();
+      if (!map.has(key)) map.set(key, findExerciseHistory(data.sessions, exercise.name));
+    }
+    return map;
+  }, [active?.exercises, data.sessions]);
 
   useEffect(() => {
     const id = setTimeout(() => setSettled(true), 700);
@@ -447,65 +504,121 @@ export default function ActiveWorkoutScreen() {
             </Card>
           ) : (
             <View style={styles.exerciseList}>
-              {active.exercises.map((exercise) => (
-                <Card key={exercise.id} style={styles.exerciseCard}>
-                  <View style={styles.exerciseHeader}>
-                    <View style={styles.exerciseHeaderText}>
-                      <AppText variant="h3" style={styles.exerciseName}>
-                        {exercise.name}
-                      </AppText>
-                      <AppText variant="caption" tone="faint">
-                        {exercise.muscle}
-                      </AppText>
+              {active.exercises.map((exercise, exerciseIndex) => {
+                const isCollapsed = collapsed[exercise.id] ?? false;
+                const history = historyByName.get(exercise.name.trim().toLowerCase());
+                const completedSets = exercise.sets.filter((set) => set.completed).length;
+                return (
+                  <View key={exercise.id} style={styles.exerciseCard}>
+                    <View style={styles.exerciseHeader}>
+                      <Pressable
+                        onPress={() => toggleCollapsed(exercise.id)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`${isCollapsed ? 'Expand' : 'Collapse'} ${exercise.name}`}
+                        style={styles.exerciseHeaderMain}
+                      >
+                        <View style={styles.exerciseNumber}>
+                          <AppText variant="caption" style={styles.exerciseNumberText}>
+                            {exerciseIndex + 1}
+                          </AppText>
+                        </View>
+                        <View style={styles.exerciseHeaderText}>
+                          <AppText variant="h3" style={styles.exerciseName} numberOfLines={1}>
+                            {exercise.name}
+                          </AppText>
+                          <AppText variant="caption" tone="faint">
+                            {exercise.muscle} · {completedSets}/{exercise.sets.length} sets done
+                          </AppText>
+                        </View>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => {
+                          haptic('light');
+                          setRemoveTarget(exercise);
+                        }}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Remove ${exercise.name}`}
+                        style={styles.iconButton}
+                        hitSlop={6}
+                      >
+                        <Trash2 size={15} color={colors.textFaint} />
+                      </Pressable>
+                      <Pressable
+                        onPress={() => toggleCollapsed(exercise.id)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`${isCollapsed ? 'Expand' : 'Collapse'} ${exercise.name}`}
+                        style={styles.chevronButton}
+                        hitSlop={6}
+                      >
+                        {isCollapsed ? (
+                          <ChevronDown size={18} color={colors.textMuted} />
+                        ) : (
+                          <ChevronUp size={18} color={colors.textMuted} />
+                        )}
+                      </Pressable>
                     </View>
-                    <Pressable
-                      onPress={() => removeExercise(exercise.id)}
-                      accessibilityRole="button"
-                      accessibilityLabel={`Remove ${exercise.name}`}
-                      style={styles.iconButton}
-                      hitSlop={6}
-                    >
-                      <Trash2 size={15} color={colors.textFaint} />
-                    </Pressable>
+
+                    {isCollapsed ? null : (
+                      <>
+                        <View style={styles.setTableHeader}>
+                          <AppText variant="caption" tone="faint" style={styles.setColIndex}>
+                            SET
+                          </AppText>
+                          <AppText variant="caption" tone="faint" style={styles.setColPrevious}>
+                            PREVIOUS
+                          </AppText>
+                          <AppText variant="caption" tone="faint" style={styles.setColInput}>
+                            {data.unit.toUpperCase()}
+                          </AppText>
+                          <AppText variant="caption" tone="faint" style={styles.setColInput}>
+                            REPS
+                          </AppText>
+                          <View style={styles.setColCheck} />
+                        </View>
+
+                        {exercise.sets.map((set, index) => {
+                          const previous = history?.previousSets?.[index] ?? null;
+                          const beatsBest =
+                            Boolean(history) &&
+                            (set.weight > 0 || set.reps > 0) &&
+                            (set.weight > (history?.bestWeight ?? 0) ||
+                              set.reps > (history?.bestReps ?? 0));
+                          return (
+                            <SetRow
+                              key={set.id}
+                              index={index + 1}
+                              set={set}
+                              unit={data.unit}
+                              previous={previous}
+                              isPr={beatsBest}
+                              onChange={(patch) => updateSet(exercise.id, set.id, patch)}
+                              onRemove={() => removeSet(exercise.id, set.id)}
+                              onToggleComplete={() => {
+                                const next = !set.completed;
+                                haptic(next ? 'success' : 'light');
+                                updateSet(exercise.id, set.id, { completed: next });
+                                if (next) startRest(60);
+                              }}
+                            />
+                          );
+                        })}
+
+                        <Pressable
+                          onPress={() => addSet(exercise.id)}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Add a set to ${exercise.name}`}
+                          style={styles.addSet}
+                        >
+                          <Plus size={15} color={colors.accent} />
+                          <AppText variant="caption" tone="accent" style={styles.addSetText}>
+                            Add set
+                          </AppText>
+                        </Pressable>
+                      </>
+                    )}
                   </View>
-
-                  <View style={styles.setTableHeader}>
-                    <AppText variant="caption" tone="faint" style={styles.setColIndex}>
-                      SET
-                    </AppText>
-                    <AppText variant="caption" tone="faint" style={styles.setColInput}>
-                      REPS
-                    </AppText>
-                    <AppText variant="caption" tone="faint" style={styles.setColInput}>
-                      WEIGHT ({data.unit})
-                    </AppText>
-                    <View style={styles.setColRemove} />
-                  </View>
-
-                  {exercise.sets.map((set, index) => (
-                    <SetRow
-                      key={set.id}
-                      index={index + 1}
-                      set={set}
-                      unit={data.unit}
-                      onChange={(patch) => updateSet(exercise.id, set.id, patch)}
-                      onRemove={() => removeSet(exercise.id, set.id)}
-                    />
-                  ))}
-
-                  <Pressable
-                    onPress={() => addSet(exercise.id)}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Add a set to ${exercise.name}`}
-                    style={styles.addSet}
-                  >
-                    <Plus size={15} color={colors.accent} />
-                    <AppText variant="caption" tone="accent" style={styles.addSetText}>
-                      Add set
-                    </AppText>
-                  </Pressable>
-                </Card>
-              ))}
+                );
+              })}
             </View>
           )}
 
@@ -534,42 +647,46 @@ export default function ActiveWorkoutScreen() {
               onSkip={() => setRest(0)}
             />
           ) : null}
-          {discardConfirm ? (
-            <View style={styles.discardBar}>
-              <AppText variant="small" tone="muted" style={styles.discardText}>
-                Discard this session? Logged sets will be lost.
-              </AppText>
-              <Pressable
-                onPress={() => setDiscardConfirm(false)}
-                accessibilityRole="button"
-                accessibilityLabel="Keep training"
-                style={styles.discardKeep}
-              >
-                <AppText variant="caption" style={styles.discardKeepText}>
-                  Keep training
-                </AppText>
-              </Pressable>
-              <Pressable
-                onPress={discard}
-                accessibilityRole="button"
-                accessibilityLabel="Discard workout"
-                style={styles.discardButton}
-              >
-                <AppText variant="caption" tone="danger" style={styles.discardButtonText}>
-                  Discard
-                </AppText>
-              </Pressable>
-            </View>
-          ) : (
-            <Button
-              label="Finish workout"
-              onPress={finish}
-              size="lg"
-              icon={<Check size={18} color={colors.onAccent} strokeWidth={3} />}
-            />
-          )}
+          <Button
+            label="Finish workout"
+            onPress={finish}
+            size="lg"
+            icon={<Check size={18} color={colors.onAccent} strokeWidth={3} />}
+          />
         </View>
       </KeyboardAvoidingView>
+
+      <ConfirmDialog
+        visible={discardConfirm}
+        title="Discard workout?"
+        message="Logged sets will be lost and this session will not be saved."
+        cancelLabel="Keep"
+        confirmLabel="Discard"
+        onCancel={() => setDiscardConfirm(false)}
+        onConfirm={() => {
+          setDiscardConfirm(false);
+          discard();
+        }}
+      />
+
+      <ConfirmDialog
+        visible={Boolean(removeTarget)}
+        title="Remove exercise?"
+        message={
+          removeTarget
+            ? `${removeTarget.name} and its ${removeTarget.sets.length} logged ${
+                removeTarget.sets.length === 1 ? 'set' : 'sets'
+              } will be removed from this workout.`
+            : ''
+        }
+        cancelLabel="Keep"
+        confirmLabel="Discard"
+        onCancel={() => setRemoveTarget(null)}
+        onConfirm={() => {
+          if (removeTarget) removeExercise(removeTarget.id);
+          setRemoveTarget(null);
+        }}
+      />
 
       <ExercisePicker
         visible={pickerOpen}
@@ -585,14 +702,20 @@ function SetRow({
   index,
   set,
   unit,
+  previous,
+  isPr,
   onChange,
   onRemove,
+  onToggleComplete,
 }: {
   index: number;
   set: SetEntry;
   unit: Unit;
+  previous: SetEntry | null;
+  isPr: boolean;
   onChange: (patch: Partial<SetEntry>) => void;
   onRemove: () => void;
+  onToggleComplete: () => void;
 }) {
   const [repsText, setRepsText] = useState(String(set.reps));
   const [weightText, setWeightText] = useState(
@@ -607,28 +730,45 @@ function SetRow({
     }
   }, [unit, set.weight]);
 
+  const previousWeight =
+    previous != null
+      ? unit === 'kg'
+        ? previous.weight
+        : round(kgToLb(previous.weight), 1)
+      : null;
+
   return (
     <View style={styles.setRow}>
-      <View style={styles.setIndex}>
+      <Pressable
+        onLongPress={onRemove}
+        accessibilityRole="button"
+        accessibilityLabel={`Set ${index}, long press to remove`}
+        accessibilityHint="Long press to remove this set"
+        style={styles.setIndex}
+      >
         <AppText variant="small" style={styles.setIndexText}>
           {index}
         </AppText>
+        {isPr ? (
+          <View style={styles.prBadge}>
+            <AppText variant="caption" style={styles.prBadgeText}>
+              PR
+            </AppText>
+          </View>
+        ) : null}
+      </Pressable>
+      <View style={styles.setPrevious}>
+        <AppText
+          variant="caption"
+          tone={previous ? 'muted' : 'faint'}
+          style={styles.setPreviousText}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.7}
+        >
+          {previous ? `${previousWeight} ${unit} × ${previous.reps}` : '—'}
+        </AppText>
       </View>
-      <TextInput
-        value={repsText}
-        onChangeText={(text) => {
-          setRepsText(text);
-          onChange({ reps: Math.max(0, Math.round(parseNumber(text))) });
-        }}
-        keyboardType="number-pad"
-        inputMode="numeric"
-        placeholder="0"
-        placeholderTextColor={colors.textFaint}
-        style={styles.setInput}
-        selectionColor={colors.accent}
-        accessibilityLabel={`Set ${index} reps`}
-        maxLength={3}
-      />
       <TextInput
         value={weightText}
         onChangeText={(text) => {
@@ -645,16 +785,98 @@ function SetRow({
         accessibilityLabel={`Set ${index} weight in ${unit}`}
         maxLength={6}
       />
+      <TextInput
+        value={repsText}
+        onChangeText={(text) => {
+          setRepsText(text);
+          onChange({ reps: Math.max(0, Math.round(parseNumber(text))) });
+        }}
+        keyboardType="number-pad"
+        inputMode="numeric"
+        placeholder="0"
+        placeholderTextColor={colors.textFaint}
+        style={styles.setInput}
+        selectionColor={colors.accent}
+        accessibilityLabel={`Set ${index} reps`}
+        maxLength={3}
+      />
       <Pressable
-        onPress={onRemove}
+        onPress={onToggleComplete}
         accessibilityRole="button"
-        accessibilityLabel={`Remove set ${index}`}
-        style={styles.setRemove}
-        hitSlop={6}
+        accessibilityLabel={`Mark set ${index} as ${set.completed ? 'incomplete' : 'complete'}`}
+        accessibilityState={{ selected: Boolean(set.completed) }}
+        style={[styles.setCheck, set.completed && styles.setCheckDone]}
+        hitSlop={4}
       >
-        <X size={14} color={colors.textFaint} />
+        {set.completed ? (
+          <Check size={15} color={colors.onAccent} strokeWidth={3.5} />
+        ) : null}
       </Pressable>
     </View>
+  );
+}
+
+function ConfirmDialog({
+  visible,
+  title,
+  message,
+  cancelLabel,
+  confirmLabel,
+  onCancel,
+  onConfirm,
+}: {
+  visible: boolean;
+  title: string;
+  message: string;
+  cancelLabel: string;
+  confirmLabel: string;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      onRequestClose={onCancel}
+      statusBarTranslucent
+    >
+      <View style={styles.dialogBackdrop}>
+        <View style={styles.dialogCard}>
+          <View style={styles.dialogIcon}>
+            <Trash2 size={20} color={colors.danger} />
+          </View>
+          <AppText variant="h3" style={styles.dialogTitle}>
+            {title}
+          </AppText>
+          <AppText variant="small" tone="muted" style={styles.dialogMessage}>
+            {message}
+          </AppText>
+          <View style={styles.dialogActions}>
+            <Pressable
+              onPress={onCancel}
+              accessibilityRole="button"
+              accessibilityLabel={cancelLabel}
+              style={styles.dialogKeep}
+            >
+              <AppText variant="body" style={styles.dialogKeepText}>
+                {cancelLabel}
+              </AppText>
+            </Pressable>
+            <Pressable
+              onPress={onConfirm}
+              accessibilityRole="button"
+              accessibilityLabel={confirmLabel}
+              style={styles.dialogDiscard}
+            >
+              <AppText variant="body" style={styles.dialogDiscardText}>
+                {confirmLabel}
+              </AppText>
+            </Pressable>
+          </View>
+        </View>
+      </View>
+    </Modal>
   );
 }
 
@@ -1033,64 +1255,134 @@ const styles = StyleSheet.create({
   noExerciseTitle: { fontWeight: '700' },
   noExerciseText: { textAlign: 'center', lineHeight: 18 },
   exerciseList: { gap: spacing.md, marginTop: spacing.lg },
-  exerciseCard: { gap: spacing.md },
-  exerciseHeader: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
+  exerciseCard: {
+    backgroundColor: '#14181F',
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: spacing.md,
     gap: spacing.md,
   },
+  exerciseHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
+  exerciseHeaderMain: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+  },
+  exerciseNumber: {
+    width: 26,
+    height: 26,
+    borderRadius: 8,
+    backgroundColor: colors.accentSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  exerciseNumberText: {
+    color: colors.accent,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
   exerciseHeaderText: { flex: 1, gap: 1 },
-  exerciseName: { fontSize: font.body + 1 },
+  exerciseName: { fontSize: font.body + 1, fontWeight: '700', color: colors.accent },
   iconButton: {
-    width: 32,
-    height: 32,
-    borderRadius: 9,
-    backgroundColor: colors.cardAlt,
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  chevronButton: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
   setTableHeader: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.sm,
+    gap: 6,
+    paddingHorizontal: 2,
   },
-  setColIndex: { width: 34, fontSize: 9, fontWeight: '700' },
+  setColIndex: { width: 42, fontSize: 9, fontWeight: '700' },
+  setColPrevious: { flex: 1.15, fontSize: 9, fontWeight: '700', textAlign: 'center' },
   setColInput: { flex: 1, fontSize: 9, fontWeight: '700', textAlign: 'center' },
-  setColRemove: { width: 30 },
+  setColCheck: { width: 34 },
   setRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.sm,
+    gap: 6,
   },
   setIndex: {
-    width: 34,
-    height: 40,
-    borderRadius: 9,
-    backgroundColor: colors.cardAlt,
+    width: 42,
+    minHeight: 44,
+    borderRadius: 10,
+    backgroundColor: '#1E242E',
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 2,
+    paddingVertical: 3,
   },
-  setIndexText: { fontWeight: '700', fontVariant: ['tabular-nums'] },
+  setIndexText: {
+    fontWeight: '700',
+    color: colors.text,
+    fontVariant: ['tabular-nums'],
+  },
+  prBadge: {
+    backgroundColor: colors.accent,
+    borderRadius: radius.pill,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+  },
+  prBadgeText: {
+    color: colors.onAccent,
+    fontSize: 8,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+  },
+  setPrevious: {
+    flex: 1.15,
+    height: 44,
+    borderRadius: 10,
+    backgroundColor: '#1A2029',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 4,
+  },
+  setPreviousText: {
+    fontWeight: '600',
+    fontSize: 12,
+    fontVariant: ['tabular-nums'],
+  },
   setInput: {
     flex: 1,
-    height: 40,
-    backgroundColor: colors.cardAlt,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: 9,
-    color: colors.text,
+    height: 44,
+    backgroundColor: '#1E242E',
+    borderRadius: 10,
+    color: '#FFFFFF',
     fontSize: font.body,
-    fontWeight: '600',
+    fontWeight: '700',
     textAlign: 'center',
     outlineStyle: 'none',
     fontVariant: ['tabular-nums'],
   } as never,
-  setRemove: {
-    width: 30,
-    height: 30,
+  setCheck: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    borderWidth: 1.5,
+    borderColor: colors.borderStrong,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  setCheckDone: {
+    backgroundColor: colors.accent,
+    borderColor: colors.accent,
   },
   addSet: {
     flexDirection: 'row',
@@ -1128,32 +1420,59 @@ const styles = StyleSheet.create({
     maxWidth: layout.maxWidth,
     alignSelf: 'center',
   },
-  discardBar: {
-    flexDirection: 'row',
+  dialogBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.75)',
+    justifyContent: 'center',
     alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: spacing.sm,
-    backgroundColor: colors.dangerSoft,
-    borderRadius: radius.md,
+    padding: spacing.xl,
+  },
+  dialogCard: {
+    width: '100%',
+    maxWidth: 360,
+    backgroundColor: colors.cardHigh,
+    borderRadius: radius.xl,
     borderWidth: 1,
-    borderColor: 'rgba(255,97,97,0.25)',
-    padding: spacing.md,
+    borderColor: colors.border,
+    padding: spacing.xl,
+    alignItems: 'center',
+    gap: spacing.md,
   },
-  discardText: { flex: 1, minWidth: 140 },
-  discardKeep: {
-    paddingVertical: 7,
-    paddingHorizontal: 10,
-    borderRadius: 8,
+  dialogIcon: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: colors.dangerSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: spacing.xs,
+  },
+  dialogTitle: { textAlign: 'center', fontWeight: '700' },
+  dialogMessage: { textAlign: 'center', lineHeight: 19 },
+  dialogActions: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    marginTop: spacing.sm,
+    width: '100%',
+  },
+  dialogKeep: {
+    flex: 1,
+    paddingVertical: spacing.md,
+    borderRadius: radius.md,
     backgroundColor: colors.cardAlt,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
   },
-  discardKeepText: { fontWeight: '700' },
-  discardButton: {
-    paddingVertical: 7,
-    paddingHorizontal: 12,
-    borderRadius: 8,
-    backgroundColor: 'rgba(255,97,97,0.16)',
+  dialogKeepText: { fontWeight: '700' },
+  dialogDiscard: {
+    flex: 1,
+    paddingVertical: spacing.md,
+    borderRadius: radius.md,
+    backgroundColor: colors.danger,
+    alignItems: 'center',
   },
-  discardButtonText: { fontWeight: '700' },
+  dialogDiscardText: { fontWeight: '700', color: '#FFFFFF' },
   emptyWrap: {
     flex: 1,
     alignItems: 'center',

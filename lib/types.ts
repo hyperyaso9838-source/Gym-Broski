@@ -156,6 +156,7 @@ export interface SetEntry {
   id: string;
   reps: number;
   weight: number;
+  completed?: boolean;
 }
 
 export interface ExerciseLog {
