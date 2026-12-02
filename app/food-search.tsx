@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Platform,
@@ -16,6 +16,7 @@ import {
   PenLine,
   Plus,
   Search,
+  Sparkles,
   Star,
   X,
 } from 'lucide-react-native';
@@ -26,9 +27,16 @@ import { Button } from '@/components/Button';
 import { Input } from '@/components/Input';
 import { Segmented } from '@/components/Segmented';
 import { Skeleton } from '@/components/Skeleton';
-import { searchGlobalFoods, searchLocalFoods } from '@/lib/foodDb';
+import {
+  detectAllergens,
+  estimateMacros,
+  fuzzySearchLocalFoods,
+  preparationAdjustment,
+  searchLocalFoods,
+} from '@/lib/foodDb';
 import { FoodItem, MEAL_TYPES, MealType } from '@/lib/types';
 import { haptic } from '@/lib/haptics';
+import { LiveFood, lookupFoodsCached } from '@/lib/liveLookup';
 import { parseNumber } from '@/lib/utils';
 
 function defaultMeal(): MealType {
@@ -38,6 +46,22 @@ function defaultMeal(): MealType {
   if (hour < 21) return 'Dinner';
   return 'Snacks';
 }
+
+const PREP_PRESETS = [
+  'Less oil',
+  'Extra ghee',
+  'Tandoori / air fried',
+  'Less rice',
+  'Extra cheese',
+];
+
+const SOURCE_LABEL: Record<LiveFood['source'], string> = {
+  ai: 'AI',
+  wikipedia: 'WIKI',
+  duckduckgo: 'WEB',
+  mealdb: 'RECIPE',
+  local: 'LOCAL',
+};
 
 export default function FoodSearchScreen() {
   const params = useLocalSearchParams<{ meal?: string }>();
@@ -50,9 +74,10 @@ export default function FoodSearchScreen() {
 
   const [meal, setMeal] = useState<MealType>(initialMeal);
   const [query, setQuery] = useState('');
-  const [globalResults, setGlobalResults] = useState<FoodItem[]>([]);
-  const [globalLoading, setGlobalLoading] = useState(false);
-  const [globalError, setGlobalError] = useState('');
+  const [prepNote, setPrepNote] = useState('');
+  const [liveResults, setLiveResults] = useState<LiveFood[]>([]);
+  const [liveLoading, setLiveLoading] = useState(false);
+  const [liveOffline, setLiveOffline] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
   const [manualError, setManualError] = useState('');
   const [mName, setMName] = useState('');
@@ -63,7 +88,11 @@ export default function FoodSearchScreen() {
   const [mFat, setMFat] = useState('');
   const requestId = useRef(0);
 
-  const localResults = useMemo(() => searchLocalFoods(query, 18), [query]);
+  // Local fuzzy matches — always available, even fully offline.
+  const localResults = useMemo(
+    () => (query.trim() ? fuzzySearchLocalFoods(query, 18) : searchLocalFoods('', 18)),
+    [query]
+  );
 
   const favorites = data.favoriteItems;
   const favoriteIds = useMemo(
@@ -77,58 +106,150 @@ export default function FoodSearchScreen() {
     [localResults, query, favoriteIds]
   );
 
+  const adjustment = useMemo(() => preparationAdjustment(prepNote), [prepNote]);
+
+  /**
+   * Live internet lookup. Runs Pollinations AI together with the Wikipedia and
+   * DuckDuckGo fallbacks. Never surfaces an error — if the network is gone we
+   * simply fall back to the bundled database.
+   */
+  const runLiveLookup = useCallback(async (term: string) => {
+    const id = requestId.current + 1;
+    requestId.current = id;
+    setLiveLoading(true);
+    setLiveOffline(false);
+    try {
+      const found = await lookupFoodsCached(term);
+      if (requestId.current !== id) return;
+      setLiveResults(found);
+      setLiveOffline(found.length === 0);
+    } catch {
+      if (requestId.current !== id) return;
+      setLiveResults([]);
+      setLiveOffline(true);
+    } finally {
+      if (requestId.current === id) setLiveLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     const trimmed = query.trim();
     if (trimmed.length < 2) {
-      setGlobalResults([]);
-      setGlobalError('');
-      setGlobalLoading(false);
+      requestId.current += 1;
+      setLiveResults([]);
+      setLiveLoading(false);
+      setLiveOffline(false);
       return;
     }
-    const id = requestId.current + 1;
-    requestId.current = id;
-    setGlobalLoading(true);
-    setGlobalError('');
-    const timer = setTimeout(async () => {
-      try {
-        const results = await searchGlobalFoods(trimmed);
-        if (requestId.current !== id) return;
-        setGlobalResults(results);
-      } catch {
-        if (requestId.current !== id) return;
-        setGlobalError(
-          'Global lookup is unavailable right now. Your local matches still work — or add it manually below.'
-        );
-        setGlobalResults([]);
-      } finally {
-        if (requestId.current === id) setGlobalLoading(false);
-      }
+    const timer = setTimeout(() => {
+      void runLiveLookup(trimmed);
     }, 500);
-
     return () => clearTimeout(timer);
-  }, [query]);
+  }, [query, runLiveLookup]);
 
-  const remoteFiltered = useMemo(() => {
-    const localNames = new Set(localResults.map((item) => item.name.toLowerCase()));
-    return globalResults
-      .filter((item) => !localNames.has(item.name.toLowerCase()))
-      .slice(0, 8);
-  }, [globalResults, localResults]);
+  const localNames = useMemo(
+    () => new Set(localResults.map((item) => item.name.toLowerCase())),
+    [localResults]
+  );
+
+  /**
+   * Live rows are merged into the same shape as local foods so they can be
+   * logged with one tap. Wikipedia/DuckDuckGo hits that carry no macros get
+   * realistic per-serving numbers from the shared estimator.
+   */
+  const liveItems = useMemo<FoodItem[]>(() => {
+    return liveResults
+      .filter((entry) => !localNames.has(entry.name.toLowerCase()))
+      .map((entry) => {
+        const hasLiveNumbers = entry.calories > 0;
+        const fallback = hasLiveNumbers
+          ? null
+          : fuzzySearchLocalFoods(entry.name, 1)[0] ?? null;
+        const estimate = hasLiveNumbers
+          ? null
+          : fallback && fallback.calories > 0
+            ? {
+                calories: fallback.calories,
+                protein: fallback.protein,
+                carbs: fallback.carbs,
+                fat: fallback.fat,
+                servingSize: fallback.serving,
+              }
+            : estimateMacros(entry.name, entry.description);
+        return {
+          id: entry.id,
+          name: entry.name,
+          brand: SOURCE_LABEL[entry.source],
+          serving: entry.servingSize || estimate?.servingSize || '1 serving',
+          calories: hasLiveNumbers ? entry.calories : estimate?.calories ?? 0,
+          protein: hasLiveNumbers ? entry.protein : estimate?.protein ?? 0,
+          carbs: hasLiveNumbers ? entry.carbs : estimate?.carbs ?? 0,
+          fat: hasLiveNumbers ? entry.fat : estimate?.fat ?? 0,
+          description: entry.description,
+          category: 'Live',
+          source: 'live' as const,
+          allergens: detectAllergens(`${entry.name} ${entry.description}`),
+          dietFlags: ['none'] as FoodItem['dietFlags'],
+          mealFit: MEAL_TYPES,
+        };
+      })
+      .filter((item) => item.name.length > 1);
+  }, [liveResults, localNames]);
 
   const logItem = (item: FoodItem) => {
+    const calories = Math.round(item.calories * adjustment.caloriesMultiplier);
+    const fat = Math.round(item.fat * adjustment.fatMultiplier * 10) / 10;
     haptic('success');
     addRecentSearch(query.trim() || item.name);
     addFood({
       name: item.name,
       meal,
       serving: item.serving,
-      calories: item.calories,
+      calories,
       protein: item.protein,
       carbs: item.carbs,
-      fat: item.fat,
+      fat,
       source: item.source,
     });
-    showToast(`${item.name} added to ${meal}.`, 'success');
+    showToast(
+      adjustment.label
+        ? `${item.name} added to ${meal} (${adjustment.label}).`
+        : `${item.name} added to ${meal}.`,
+      'success'
+    );
+    router.back();
+  };
+
+  const logCustomDish = () => {
+    const name = query.trim();
+    if (name.length < 2) {
+      setManualOpen(true);
+      setManualError('Type the dish name first.');
+      return;
+    }
+    haptic('success');
+    addRecentSearch(name);
+    const localHit = fuzzySearchLocalFoods(name, 1)[0];
+    const estimate = localHit
+      ? {
+          calories: localHit.calories,
+          protein: localHit.protein,
+          carbs: localHit.carbs,
+          fat: localHit.fat,
+          servingSize: localHit.serving,
+        }
+      : estimateMacros(name, '');
+    addFood({
+      name,
+      meal,
+      serving: estimate.servingSize || '1 serving',
+      calories: Math.round(estimate.calories * adjustment.caloriesMultiplier),
+      protein: estimate.protein,
+      carbs: estimate.carbs,
+      fat: Math.round(estimate.fat * adjustment.fatMultiplier * 10) / 10,
+      source: 'manual',
+    });
+    showToast(`${name} added to ${meal}.`, 'success');
     router.back();
   };
 
@@ -148,10 +269,10 @@ export default function FoodSearchScreen() {
       name,
       meal,
       serving: mServing.trim() || '1 serving',
-      calories,
+      calories: Math.round(calories * adjustment.caloriesMultiplier),
       protein: parseNumber(mProtein),
       carbs: parseNumber(mCarbs),
-      fat: parseNumber(mFat),
+      fat: Math.round(parseNumber(mFat) * adjustment.fatMultiplier * 10) / 10,
       source: 'manual',
     });
     showToast(`${name} added to ${meal}.`, 'success');
@@ -160,10 +281,9 @@ export default function FoodSearchScreen() {
 
   const showNoResults =
     query.trim().length >= 2 &&
-    !globalLoading &&
-    !globalError &&
-    localResults.length === 0 &&
-    remoteFiltered.length === 0;
+    !liveLoading &&
+    liveItems.length === 0 &&
+    localResults.length === 0;
 
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
@@ -175,7 +295,7 @@ export default function FoodSearchScreen() {
           <View style={styles.headerText}>
             <AppText variant="h2">Log food</AppText>
             <AppText variant="caption" tone="faint">
-              Search any dish from anywhere
+              Live web lookup for any dish, anywhere
             </AppText>
           </View>
           <Pressable
@@ -217,6 +337,64 @@ export default function FoodSearchScreen() {
               )
             }
           />
+
+          <Input
+            label="Special note / preparation"
+            value={prepNote}
+            onChangeText={setPrepNote}
+            placeholder="less oil, extra ghee, tandoori / air fried…"
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.prepRow}
+          >
+            {PREP_PRESETS.map((preset) => (
+              <Pressable
+                key={preset}
+                onPress={() => setPrepNote(preset)}
+                accessibilityRole="button"
+                accessibilityLabel={`Apply ${preset}`}
+                style={[
+                  styles.prepChip,
+                  prepNote.trim().toLowerCase() === preset.toLowerCase() && styles.prepChipActive,
+                ]}
+              >
+                <AppText
+                  variant="caption"
+                  tone={prepNote.trim().toLowerCase() === preset.toLowerCase() ? 'accent' : 'muted'}
+                  style={styles.prepChipText}
+                >
+                  {preset}
+                </AppText>
+              </Pressable>
+            ))}
+          </ScrollView>
+          {adjustment.label ? (
+            <View style={styles.prepApplied}>
+              <Sparkles size={12} color={colors.accent} />
+              <AppText variant="caption" tone="accent">
+                {adjustment.label} — calories ×{adjustment.caloriesMultiplier}, fat ×
+                {adjustment.fatMultiplier}
+              </AppText>
+            </View>
+          ) : null}
+
+          {query.trim().length >= 2 ? (
+            <Pressable
+              onPress={logCustomDish}
+              accessibilityRole="button"
+              accessibilityLabel={`Log ${query.trim()} as a custom dish`}
+              style={styles.quickCustom}
+            >
+              <Plus size={15} color={colors.accent} />
+              <AppText variant="caption" tone="accent" style={styles.quickCustomText}>
+                Log “{query.trim()}” as a custom dish
+              </AppText>
+            </Pressable>
+          ) : null}
         </View>
 
         <ScrollView
@@ -224,8 +402,7 @@ export default function FoodSearchScreen() {
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-          {manualOpen ? (
-            <View style={styles.manualCard}>
+          {manualOpen ? (            <View style={styles.manualCard}>
               <View style={styles.manualHeader}>
                 <View style={styles.manualIcon}>
                   <PenLine size={17} color={colors.accent} />
@@ -394,7 +571,7 @@ export default function FoodSearchScreen() {
           {popularLocal.length === 0 && query.trim().length >= 2 ? (
             <View style={styles.inlineEmpty}>
               <AppText variant="small" tone="muted">
-                No local match for “{query.trim()}”. Check the global results below.
+                No local match for “{query.trim()}”. Check the live web results below.
               </AppText>
             </View>
           ) : (
@@ -416,14 +593,14 @@ export default function FoodSearchScreen() {
               <View style={styles.sectionHeader}>
                 <View style={styles.globalTitle}>
                   <Globe2 size={15} color={colors.info} />
-                  <AppText variant="h3">Global database</AppText>
+                  <AppText variant="h3">Live web results</AppText>
                 </View>
                 <AppText variant="caption" tone="faint">
-                  {globalLoading ? 'Searching…' : `${remoteFiltered.length} found`}
+                  {liveLoading ? 'Searching…' : `${liveItems.length} found`}
                 </AppText>
               </View>
 
-              {globalLoading ? (
+              {liveLoading ? (
                 <View style={styles.resultList}>
                   {[0, 1, 2].map((i) => (
                     <View key={i} style={styles.skeletonRow}>
@@ -438,23 +615,9 @@ export default function FoodSearchScreen() {
                 </View>
               ) : null}
 
-              {globalError ? (
-                <View style={styles.errorCard}>
-                  <AlertCircle size={18} color={colors.fat} />
-                  <View style={styles.errorText}>
-                    <AppText variant="small" tone="default">
-                      Global search is taking a break
-                    </AppText>
-                    <AppText variant="caption" tone="muted" style={styles.errorBody}>
-                      {globalError}
-                    </AppText>
-                  </View>
-                </View>
-              ) : null}
-
-              {!globalLoading && remoteFiltered.length > 0 ? (
+              {!liveLoading && liveItems.length > 0 ? (
                 <View style={styles.resultList}>
-                  {remoteFiltered.map((item) => (
+                  {liveItems.map((item) => (
                     <FoodRow
                       key={item.id}
                       item={item}
@@ -466,30 +629,51 @@ export default function FoodSearchScreen() {
                 </View>
               ) : null}
 
+              {!liveLoading && liveOffline ? (
+                <View style={styles.offlineNote}>
+                  <AlertCircle size={16} color={colors.textMuted} />
+                  <View style={styles.offlineText}>
+                    <AppText variant="small" tone="muted">
+                      Working offline — showing saved dishes
+                    </AppText>
+                    <AppText variant="caption" tone="faint" style={styles.offlineBody}>
+                      Your local database covers 150+ global and Indian dishes. Log a
+                      custom dish below to keep going.
+                    </AppText>
+                  </View>
+                </View>
+              ) : null}
+
               {showNoResults ? (
                 <View style={styles.noResults}>
                   <AppText variant="small" tone="muted" style={styles.noResultsText}>
-                    No results for “{query.trim()}” anywhere yet. Add it manually so
+                    Nothing found for “{query.trim()}” yet. Log it as a custom dish so
                     your day stays on track.
                   </AppText>
-                  {!manualOpen ? (
+                  <View style={styles.noResultsActions}>
                     <Button
-                      label="Add manually"
+                      label="Log custom dish"
+                      onPress={logCustomDish}
+                      icon={<Plus size={15} color={colors.onAccent} />}
+                      fullWidth={false}
+                    />
+                    <Button
+                      label="Add macros"
                       variant="secondary"
                       size="sm"
                       fullWidth={false}
                       onPress={() => setManualOpen(true)}
                       icon={<PenLine size={15} color={colors.text} />}
                     />
-                  ) : null}
+                  </View>
                 </View>
               ) : null}
             </>
           ) : null}
 
           <AppText variant="caption" tone="faint" style={styles.footnote}>
-            Values are per serving. Global results come from Open Food Facts and may
-            vary by brand.
+            Live results are fetched from the open web (AI lookup, Wikipedia and
+            DuckDuckGo). Values are per serving and may vary by recipe.
           </AppText>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -508,6 +692,7 @@ function FoodRow({
   onPress: () => void;
   onToggleFavorite: () => void;
 }) {
+  const isLive = item.source === 'live';
   return (
     <View style={styles.row}>
       <Pressable
@@ -516,9 +701,9 @@ function FoodRow({
         accessibilityLabel={`Log ${item.name}, ${item.calories} calories`}
         style={({ pressed }) => [styles.rowMain, pressed && styles.rowPressed]}
       >
-        <View style={[styles.rowBadge, item.source === 'global' && styles.rowBadgeGlobal]}>
-          <AppText variant="caption" tone="accent" style={styles.rowBadgeText}>
-            {item.source === 'global' ? 'WEB' : 'LOCAL'}
+        <View style={[styles.rowBadge, isLive && styles.rowBadgeLive]}>
+          <AppText variant="caption" tone={isLive ? 'accent' : 'muted'} style={styles.rowBadgeText}>
+            {isLive ? 'WEB' : 'LOCAL'}
           </AppText>
         </View>
         <View style={styles.rowText}>
@@ -532,6 +717,11 @@ function FoodRow({
           <AppText variant="caption" tone="muted" style={styles.rowMacros}>
             {item.protein}P · {item.carbs}C · {item.fat}F
           </AppText>
+          {item.description ? (
+            <AppText variant="caption" tone="faint" style={styles.rowDescription} numberOfLines={2}>
+              {item.description}
+            </AppText>
+          ) : null}
         </View>
         <View style={styles.rowRight}>
           <AppText variant="h3" style={styles.rowKcal}>
@@ -597,6 +787,34 @@ const styles = StyleSheet.create({
     maxWidth: layout.maxWidth,
     alignSelf: 'center',
   },
+  prepRow: { gap: spacing.sm, paddingRight: spacing.lg },
+  prepChip: {
+    paddingVertical: 7,
+    paddingHorizontal: 13,
+    borderRadius: radius.pill,
+    backgroundColor: colors.card,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  prepChipActive: {
+    backgroundColor: colors.accentSoft,
+    borderColor: 'rgba(255,107,0,0.4)',
+  },
+  prepChipText: { fontWeight: '600' },
+  prepApplied: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  quickCustom: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: colors.accentSoft,
+    borderWidth: 1,
+    borderColor: 'rgba(255,107,0,0.35)',
+    borderRadius: radius.pill,
+    paddingVertical: 8,
+    paddingHorizontal: spacing.md,
+    alignSelf: 'flex-start',
+  },
+  quickCustomText: { fontWeight: '700' },
   scroll: {
     paddingHorizontal: layout.screenPadding,
     paddingBottom: spacing.xxxl,
@@ -700,11 +918,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  rowBadgeGlobal: { backgroundColor: 'rgba(139,155,255,0.12)' },
+  rowBadgeLive: { backgroundColor: 'rgba(255,107,0,0.14)' },
   rowBadgeText: { fontSize: 8, fontWeight: '800', letterSpacing: 0.4 },
   rowText: { flex: 1, gap: 1 },
   rowName: { fontWeight: '700' },
   rowMacros: { fontSize: 10 },
+  rowDescription: { fontSize: 10, lineHeight: 14, marginTop: 2 },
   rowRight: { alignItems: 'flex-end', gap: 0 },
   rowKcal: { fontVariant: ['tabular-nums'], fontSize: 17 },
   rowAdd: {
@@ -733,19 +952,19 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
     padding: spacing.lg,
   },
-  errorCard: {
+  offlineNote: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: spacing.md,
-    backgroundColor: 'rgba(255,206,92,0.08)',
+    backgroundColor: colors.cardAlt,
     borderWidth: 1,
-    borderColor: 'rgba(255,206,92,0.22)',
+    borderColor: colors.border,
     borderRadius: radius.md,
     padding: spacing.md,
     marginBottom: spacing.md,
   },
-  errorText: { flex: 1, gap: 2 },
-  errorBody: { lineHeight: 17 },
+  offlineText: { flex: 1, gap: 2 },
+  offlineBody: { lineHeight: 17 },
   noResults: {
     alignItems: 'center',
     gap: spacing.md,
@@ -753,6 +972,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
   },
   noResultsText: { textAlign: 'center', lineHeight: 20 },
+  noResultsActions: { flexDirection: 'row', gap: spacing.sm, flexWrap: 'wrap', justifyContent: 'center' },
   footnote: {
     marginTop: spacing.xl,
     textAlign: 'center',

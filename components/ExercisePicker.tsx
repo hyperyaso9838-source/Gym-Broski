@@ -19,6 +19,7 @@ import { AppText } from './AppText';
 import { Input } from './Input';
 import { EXERCISE_LIBRARY, MUSCLE_GROUPS } from '@/lib/exercises';
 import { Muscle } from '@/lib/types';
+import { LiveExercise, lookupExercisesCached } from '@/lib/liveLookup';
 import { RemoteExercise, searchRemoteExercises } from '@/lib/wger';
 
 interface Props {
@@ -39,6 +40,7 @@ export function ExercisePicker({
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Muscle | 'All'>('All');
   const [remote, setRemote] = useState<RemoteExercise[]>([]);
+  const [live, setLive] = useState<LiveExercise[]>([]);
   const [remoteLoading, setRemoteLoading] = useState(false);
   const [remoteTried, setRemoteTried] = useState(false);
   const [customName, setCustomName] = useState('');
@@ -49,6 +51,7 @@ export function ExercisePicker({
       setQuery('');
       setFilter('All');
       setRemote([]);
+      setLive([]);
       setRemoteLoading(false);
       setRemoteTried(false);
       setCustomName('');
@@ -68,21 +71,24 @@ export function ExercisePicker({
     }).slice(0, 60);
   }, [query, filter]);
 
-  // Remote lookup — the search box never collapses, it just widens the results.
   useEffect(() => {
     const term = query.trim();
     if (!visible || term.length < 3) {
       setRemote([]);
+      setLive([]);
       setRemoteLoading(false);
       setRemoteTried(false);
       return;
     }
     let active = true;
-    setRemoteLoading(true);
     const timer = setTimeout(async () => {
-      const found = await searchRemoteExercises(term);
+      const [liveFound, wgerFound] = await Promise.all([
+        lookupExercisesCached(term).catch(() => []),
+        searchRemoteExercises(term).catch(() => []),
+      ]);
       if (!active) return;
-      setRemote(found);
+      setLive(liveFound);
+      setRemote(wgerFound);
       setRemoteLoading(false);
       setRemoteTried(true);
     }, 450);
@@ -92,11 +98,17 @@ export function ExercisePicker({
     };
   }, [query, visible]);
 
-  const localNames = new Set(
-    results.map((exercise) => exercise.name.toLowerCase())
+  const localNames = useMemo(
+    () => new Set(results.map((exercise) => exercise.name.toLowerCase())),
+    [results]
+  );
+  const liveResults = live.filter(
+    (exercise) => !localNames.has(exercise.name.toLowerCase())
   );
   const remoteResults = remote.filter(
-    (exercise) => !localNames.has(exercise.name.toLowerCase())
+    (exercise) =>
+      !localNames.has(exercise.name.toLowerCase()) &&
+      !liveResults.some((entry) => entry.name.toLowerCase() === exercise.name.toLowerCase())
   );
 
   const addCustom = () => {
@@ -105,6 +117,8 @@ export function ExercisePicker({
     onAdd(name, customMuscle);
     setCustomName('');
   };
+
+  const liveCount = liveResults.length + remoteResults.length;
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
@@ -120,7 +134,7 @@ export function ExercisePicker({
             <View style={styles.headerText}>
               <AppText variant="h2">{title}</AppText>
               <AppText variant="caption" tone="faint">
-                {results.length} local · {remoteResults.length} from wger.de
+                {results.length} local · {liveCount} live from the web
               </AppText>
             </View>
             <Pressable
@@ -217,7 +231,7 @@ export function ExercisePicker({
                 <View style={styles.remoteHeader}>
                   <Wifi size={13} color={colors.accent} />
                   <AppText variant="caption" tone="accent" style={styles.remoteHeaderText}>
-                    FROM WGER.DE
+                    LIVE FROM THE WEB
                   </AppText>
                   {remoteLoading ? (
                     <AppText variant="caption" tone="faint">
@@ -225,6 +239,38 @@ export function ExercisePicker({
                     </AppText>
                   ) : null}
                 </View>
+
+                {liveResults.map((exercise) => (
+                  <Pressable
+                    key={exercise.id}
+                    onPress={() => onAdd(exercise.name, exercise.muscle)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Add ${exercise.name}`}
+                    style={({ pressed }) => [
+                      styles.pickerRow,
+                      pressed && styles.pickerRowPressed,
+                    ]}
+                  >
+                    <View style={styles.pickerIcon}>
+                      <Dumbbell size={16} color={colors.accent} />
+                    </View>
+                    <View style={styles.pickerText}>
+                      <AppText variant="small" style={styles.pickerName}>
+                        {exercise.name}
+                      </AppText>
+                      <AppText variant="caption" tone="muted">
+                        {exercise.primaryGroup} · {exercise.equipment}
+                      </AppText>
+                      {exercise.form ? (
+                        <AppText variant="caption" tone="faint" style={styles.formText}>
+                          {exercise.form}
+                        </AppText>
+                      ) : null}
+                    </View>
+                    <Plus size={16} color={colors.textFaint} />
+                  </Pressable>
+                ))}
+
                 {remoteResults.map((exercise) => (
                   <Pressable
                     key={exercise.id}
@@ -243,14 +289,20 @@ export function ExercisePicker({
                       <AppText variant="small" style={styles.pickerName}>
                         {exercise.name}
                       </AppText>
-                      <AppText variant="caption" tone="faint">
-                        {exercise.muscle} · {exercise.category}
+                      <AppText variant="caption" tone="muted">
+                        {exercise.muscle} · {exercise.equipment}
                       </AppText>
+                      {exercise.form ? (
+                        <AppText variant="caption" tone="faint" style={styles.formText}>
+                          {exercise.form}
+                        </AppText>
+                      ) : null}
                     </View>
                     <Plus size={16} color={colors.textFaint} />
                   </Pressable>
                 ))}
-                {!remoteLoading && remoteTried && remoteResults.length === 0 ? (
+
+                {!remoteLoading && remoteTried && liveCount === 0 ? (
                   <AppText variant="caption" tone="faint" style={styles.remoteEmpty}>
                     No online matches for “{query.trim()}”. Add it as a custom exercise
                     below.
@@ -405,6 +457,7 @@ const styles = StyleSheet.create({
   },
   pickerText: { flex: 1, gap: 1 },
   pickerName: { fontWeight: '700' },
+  formText: { fontSize: 10, lineHeight: 14, marginTop: 2 },
   caution: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 },
   cautionText: { fontSize: 10 },
   remoteSection: { gap: spacing.sm, marginTop: spacing.md },

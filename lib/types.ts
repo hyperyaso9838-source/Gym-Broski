@@ -128,7 +128,7 @@ export interface FoodEntry {
   fat: number;
   dateKey: string;
   createdAt: string;
-  source: 'local' | 'global' | 'manual';
+  source: 'local' | 'global' | 'live' | 'manual';
 }
 
 export interface FoodItem {
@@ -141,7 +141,8 @@ export interface FoodItem {
   carbs: number;
   fat: number;
   category: string;
-  source: 'local' | 'global';
+  source: 'local' | 'global' | 'live';
+  description?: string;
   allergens: Allergy[];
   dietFlags: DietPref[];
   mealFit: MealType[];

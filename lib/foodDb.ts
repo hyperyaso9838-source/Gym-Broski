@@ -1,4 +1,5 @@
 import { Allergy, DietPref, FoodItem, MealType } from './types';
+import { EXTRA_FOOD_SEEDS } from './foodDbExtra';
 
 function flags(...diets: Exclude<DietPref, 'none'>[]): DietPref[] {
   return ['none', ...diets];
@@ -109,7 +110,9 @@ const SEEDS: Seed[] = [
   { name: 'Popcorn', serving: '1 bowl (30 g)', calories: 160, protein: 3, carbs: 18, fat: 9, category: 'Snack', allergens: [], dietFlags: flags('vegetarian', 'vegan', 'pescatarian', 'halal'), mealFit: ['Snacks'] },
 ];
 
-export const FOOD_DB: FoodItem[] = SEEDS.map((seed) => ({
+const ALL_SEEDS: Seed[] = [...SEEDS, ...EXTRA_FOOD_SEEDS];
+
+export const FOOD_DB: FoodItem[] = ALL_SEEDS.map((seed) => ({
   ...seed,
   id: slug(seed.name),
   source: 'local',
@@ -143,52 +146,280 @@ export function searchLocalFoods(query: string, limit = 24): FoodItem[] {
   return scored.slice(0, limit).map((entry) => entry.item);
 }
 
+/** Normalizes a dish name for fuzzy comparison. */
+function normalizeDish(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\b(the|a|an|with|and|fresh|grilled|steamed|roasted|cooked|served)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Levenshtein distance, capped for performance. */
+function editDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i += 1) {
+    const current = [i];
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      current[j] = Math.min(
+        current[j - 1] + 1,
+        previous[j] + 1,
+        previous[j - 1] + cost
+      );
+    }
+    previous = current;
+  }
+  return previous[b.length];
+}
+
+/**
+ * Typo-tolerant local search. Catches misspellings like "panner tika" and
+ * "chiken tikka" so the offline fallback always has something to show.
+ */
+export function fuzzySearchLocalFoods(query: string, limit = 18): FoodItem[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return FOOD_DB.slice(0, limit);
+  const normalizedQuery = normalizeDish(q);
+  if (!normalizedQuery) return FOOD_DB.slice(0, limit);
+
+  const direct = searchLocalFoods(q, limit);
+  const seen = new Set(direct.map((item) => item.id));
+  const scored: { item: FoodItem; score: number }[] = [];
+
+  for (const item of FOOD_DB) {
+    if (seen.has(item.id)) continue;
+    const name = normalizeDish(item.name);
+    if (!name) continue;
+
+    let score = 0;
+    if (name === normalizedQuery) score += 90;
+    else if (name.startsWith(normalizedQuery)) score += 60;
+    else if (name.includes(normalizedQuery)) score += 45;
+
+    const nameTokens = name.split(' ');
+    const queryTokens = normalizedQuery.split(' ');
+    for (const token of queryTokens) {
+      if (nameTokens.some((candidate) => candidate === token)) {
+        score += 14;
+        continue;
+      }
+      if (name.includes(token) && token.length > 3) {
+        score += 8;
+        continue;
+      }
+      // Fuzzy: allow small typos within a token.
+      const tolerance = token.length <= 4 ? 1 : 2;
+      for (const candidate of nameTokens) {
+        const distance = editDistance(token, candidate);
+        if (distance <= tolerance) {
+          score += Math.max(4, 12 - distance * 3);
+          break;
+        }
+      }
+    }
+
+    // Whole-phrase typo tolerance, e.g. "panner tikka" vs "paneer tikka".
+    const phraseDistance = editDistance(normalizedQuery, name);
+    if (phraseDistance <= Math.max(2, Math.floor(normalizedQuery.length / 4))) {
+      score += 40 - phraseDistance * 4;
+    }
+
+    if (score > 0) scored.push({ item, score });
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  return [...direct, ...scored.map((entry) => entry.item)].slice(0, limit);
+}
+
 export function getFoodById(id: string): FoodItem | undefined {
   return FOOD_DB.find((item) => item.id === id);
 }
 
-interface OffNutriments {
-  'energy-kcal_serving'?: number;
-  'energy-kcal_100g'?: number;
-  proteins_serving?: number;
-  proteins_100g?: number;
-  carbohydrates_serving?: number;
-  carbohydrates_100g?: number;
-  fat_serving?: number;
-  fat_100g?: number;
-  'energy-kcal'?: number;
+export interface PreparationAdjustment {
+  caloriesMultiplier: number;
+  fatMultiplier: number;
+  label: string;
 }
 
-interface OffProduct {
-  code?: string;
-  product_name?: string;
-  brands?: string;
-  serving_size?: string;
-  nutriments?: OffNutriments;
+/**
+ * Maps a free-text preparation note ("less oil", "extra ghee", "air fried")
+ * onto calorie and fat multipliers applied before the food is logged.
+ */
+export function preparationAdjustment(note: string): PreparationAdjustment {
+  const text = note.trim().toLowerCase();
+  if (!text) {
+    return { caloriesMultiplier: 1, fatMultiplier: 1, label: '' };
+  }
+
+  let calories = 1;
+  let fat = 1;
+  const labels: string[] = [];
+
+  const has = (...needles: string[]) => needles.some((needle) => text.includes(needle));
+
+  if (has('less oil', 'no oil', 'less fat', 'low fat', 'oil free')) {
+    calories *= 0.88;
+    fat *= 0.65;
+    labels.push('less oil');
+  }
+  if (has('extra ghee', 'more ghee', 'with ghee')) {
+    calories *= 1.12;
+    fat *= 1.45;
+    labels.push('extra ghee');
+  }
+  if (has('extra oil', 'more oil')) {
+    calories *= 1.12;
+    fat *= 1.35;
+    labels.push('extra oil');
+  }
+  if (has('air fried', 'air-fried', 'tandoori', 'tandoor', 'grilled', 'baked', 'steamed', 'roasted')) {
+    calories *= 0.94;
+    fat *= 0.8;
+    labels.push('tandoori / air fried');
+  }
+  if (has('deep fried', 'deep-fried', 'fried')) {
+    calories *= 1.15;
+    fat *= 1.4;
+    labels.push('deep fried');
+  }
+  if (has('less rice', 'no rice', 'less roti', 'no bread')) {
+    calories *= 0.72;
+    labels.push('less rice');
+  }
+  if (has('extra rice', 'more rice')) {
+    calories *= 1.25;
+    labels.push('extra rice');
+  }
+  if (has('extra cheese', 'more cheese', 'with cheese')) {
+    calories *= 1.15;
+    fat *= 1.35;
+    labels.push('extra cheese');
+  }
+  if (has('less sugar', 'no sugar')) {
+    calories *= 0.9;
+    labels.push('less sugar');
+  }
+  if (has('extra protein', 'more protein', 'high protein')) {
+    calories *= 1.1;
+    labels.push('extra protein');
+  }
+
+  if (!labels.length) return { caloriesMultiplier: 1, fatMultiplier: 1, label: '' };
+  return {
+    caloriesMultiplier: Math.round(calories * 100) / 100,
+    fatMultiplier: Math.round(fat * 100) / 100,
+    label: labels.join(' · '),
+  };
 }
 
-interface OffResponse {
-  products?: OffProduct[];
+/**
+ * Reasonable per-serving macro profiles for common dish families. Used as a
+ * last-resort estimate when a live result carries a description but no
+ * nutrition numbers (for example a Wikipedia-only hit).
+ */
+const CATEGORY_PROFILES: {
+  keywords: string[];
+  calories: number;
+  protein: number;
+  carbs: number;
+  fat: number;
+  serving: string;
+}[] = [
+  { keywords: ['tikka', 'kebab', 'tandoori', 'grilled chicken', 'tandoor'], calories: 320, protein: 32, carbs: 8, fat: 16, serving: '1 plate (200 g)' },
+  { keywords: ['curry', 'masala', 'dal', 'korma', 'vindaloo', 'kadhi'], calories: 460, protein: 18, carbs: 44, fat: 24, serving: '1 bowl (300 g)' },
+  { keywords: ['biryani', 'pulao', 'pilaf'], calories: 600, protein: 22, carbs: 78, fat: 20, serving: '1 plate (400 g)' },
+  { keywords: ['rice', 'chawal'], calories: 400, protein: 8, carbs: 82, fat: 4, serving: '1 bowl (300 g)' },
+  { keywords: ['roti', 'naan', 'chapati', 'bread', 'toast'], calories: 300, protein: 9, carbs: 50, fat: 8, serving: '1 piece' },
+  { keywords: ['dosa', 'idli', 'uttapam', 'vada', 'paratha', 'thepla', 'puri'], calories: 400, protein: 11, carbs: 62, fat: 13, serving: '1 plate (250 g)' },
+  { keywords: ['samosa', 'pakora', 'bhaji', 'chaat', 'fries', 'fried'], calories: 450, protein: 8, carbs: 52, fat: 22, serving: '1 plate (200 g)' },
+  { keywords: ['paneer'], calories: 340, protein: 20, carbs: 14, fat: 22, serving: '1 plate (200 g)' },
+  { keywords: ['chicken', 'tandoori chicken', 'kebab'], calories: 340, protein: 40, carbs: 6, fat: 14, serving: '1 plate (200 g)' },
+  { keywords: ['mutton', 'lamb'], calories: 460, protein: 36, carbs: 6, fat: 28, serving: '1 bowl (250 g)' },
+  { keywords: ['fish', 'prawn', 'shrimp', 'tikka fish'], calories: 300, protein: 34, carbs: 4, fat: 14, serving: '1 fillet (180 g)' },
+  { keywords: ['soup', 'broth', 'rasam'], calories: 180, protein: 12, carbs: 22, fat: 6, serving: '1 bowl (350 ml)' },
+  { keywords: ['salad'], calories: 280, protein: 12, carbs: 18, fat: 18, serving: '1 bowl (300 g)' },
+  { keywords: ['pizza'], calories: 540, protein: 22, carbs: 66, fat: 20, serving: '2 slices' },
+  { keywords: ['burger', 'sandwich', 'wrap', 'taco', 'sub'], calories: 500, protein: 26, carbs: 46, fat: 22, serving: '1 serving' },
+  { keywords: ['pasta', 'noodle', 'spaghetti', 'ramen', 'maggi'], calories: 620, protein: 22, carbs: 86, fat: 20, serving: '1 plate (350 g)' },
+  { keywords: ['cake', 'pastry', 'cookie', 'brownie', 'dessert', 'sweet'], calories: 380, protein: 6, carbs: 46, fat: 18, serving: '1 slice (100 g)' },
+  { keywords: ['laddu', 'ladoo', 'halwa', 'barfi', 'gulab jamun', 'jalebi'], calories: 420, protein: 5, carbs: 58, fat: 18, serving: '2 pieces' },
+  { keywords: ['tea', 'coffee', 'latte', 'chai', 'juice', 'smoothie', 'drink'], calories: 130, protein: 4, carbs: 20, fat: 4, serving: '1 cup (300 ml)' },
+  { keywords: ['curd', 'yogurt', 'raita', 'buttermilk', 'lassi'], calories: 130, protein: 7, carbs: 14, fat: 6, serving: '1 bowl (200 g)' },
+  { keywords: ['chapati', 'paratha', 'puri'], calories: 380, protein: 10, carbs: 56, fat: 14, serving: '1 piece' },
+  { keywords: ['dum', 'tandoor'], calories: 420, protein: 26, carbs: 34, fat: 18, serving: '1 plate (300 g)' },
+];
+
+export interface MacroEstimate {
+  calories: number;
+  protein: number;
+  carbs: number;
+  fat: number;
+  servingSize: string;
 }
 
-function num(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+/**
+ * Estimates per-serving macros for a dish from its name and description.
+ * Only used when no live source returned real numbers.
+ */
+export function estimateMacros(name: string, description = ''): MacroEstimate {
+  const haystack = `${name} ${description}`.toLowerCase();
+  for (const profile of CATEGORY_PROFILES) {
+    if (profile.keywords.some((keyword) => haystack.includes(keyword))) {
+      return {
+        calories: profile.calories,
+        protein: profile.protein,
+        carbs: profile.carbs,
+        fat: profile.fat,
+        servingSize: profile.serving,
+      };
+    }
+  }
+  return {
+    calories: 380,
+    protein: 16,
+    carbs: 42,
+    fat: 15,
+    servingSize: '1 serving',
+  };
 }
 
-function detectAllergens(text: string): Allergy[] {
+/**
+ * Best-effort allergen detection from a dish name or description.
+ */export function detectAllergens(text: string): Allergy[] {
   const found: Allergy[] = [];
   const map: Record<string, Allergy> = {
     milk: 'dairy',
     dairy: 'dairy',
+    paneer: 'dairy',
+    yoghurt: 'dairy',
+    yogurt: 'dairy',
+    cheese: 'dairy',
+    butter: 'dairy',
+    cream: 'dairy',
     gluten: 'gluten',
     wheat: 'gluten',
+    bread: 'gluten',
+    naan: 'gluten',
+    roti: 'gluten',
+    'dosa': 'gluten',
+    'idli': 'gluten',
+    'pita': 'gluten',
     nut: 'nuts',
     peanut: 'nuts',
     almond: 'nuts',
+    cashew: 'nuts',
+    coconut: 'nuts',
     shrimp: 'shellfish',
+    prawn: 'shellfish',
     shellfish: 'shellfish',
     egg: 'eggs',
     soy: 'soy',
+    tofu: 'soy',
     fish: 'fish',
     salmon: 'fish',
     tuna: 'fish',
@@ -202,57 +433,3 @@ function detectAllergens(text: string): Allergy[] {
   return found;
 }
 
-export async function searchGlobalFoods(query: string): Promise<FoodItem[]> {
-  const q = query.trim();
-  if (!q) return [];
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8000);
-  try {
-    const url =
-      'https://world.openfoodfacts.org/cgi/search.pl?' +
-      `search_terms=${encodeURIComponent(q)}` +
-      '&search_simple=1&action=process&json=1&page_size=8' +
-      '&fields=code,product_name,brands,serving_size,nutriments';
-    const response = await fetch(url, {
-      signal: controller.signal,
-      headers: { Accept: 'application/json' },
-    });
-    if (!response.ok) throw new Error(`Lookup failed (${response.status})`);
-    const data = (await response.json()) as OffResponse;
-    const products = data.products ?? [];
-    return products
-      .filter((p) => p.product_name && p.product_name.trim().length > 1)
-      .map((p, index) => {
-        const n = p.nutriments ?? {};
-        const hasServing = num(n['energy-kcal_serving']) > 0;
-        const calories = hasServing
-          ? num(n['energy-kcal_serving'])
-          : num(n['energy-kcal_100g']) || num(n['energy-kcal']);
-        const protein = hasServing ? num(n.proteins_serving) : num(n.proteins_100g);
-        const carbs = hasServing
-          ? num(n.carbohydrates_serving)
-          : num(n.carbohydrates_100g);
-        const fat = hasServing ? num(n.fat_serving) : num(n.fat_100g);
-        const name = p.product_name?.trim() ?? 'Unknown food';
-        return {
-          id: `off-${p.code ?? index}-${index}`,
-          name,
-          brand: p.brands?.split(',')[0]?.trim(),
-          serving: hasServing ? p.serving_size || '1 serving' : '100 g',
-          calories: Math.round(calories),
-          protein: Math.round(protein * 10) / 10,
-          carbs: Math.round(carbs * 10) / 10,
-          fat: Math.round(fat * 10) / 10,
-          category: 'Global',
-          source: 'global' as const,
-          allergens: detectAllergens(`${name} ${p.brands ?? ''}`),
-          dietFlags: ['none'],
-          mealFit: ['Breakfast', 'Lunch', 'Dinner', 'Snacks'] as MealType[],
-        } satisfies FoodItem;
-      })
-      .filter((item) => item.calories > 0)
-      .slice(0, 10);
-  } finally {
-    clearTimeout(timeout);
-  }
-}
