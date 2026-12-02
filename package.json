@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "EXPO_NO_TELEMETRY=1 expo start --tunnel --port 4000",
     "build:web": "expo export --platform web",
+    "test": "bun test tests/",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -46,6 +47,7 @@
   },
   "devDependencies": {
     "@babel/core": "^7.25.2",
+    "@types/bun": "^1.4.5",
     "@types/react": "~19.1.10",
     "typescript": "~5.9.2"
   }

@@ -16,8 +16,10 @@ import {
   PenLine,
   Plus,
   Search,
+  Smartphone,
   Sparkles,
   Star,
+  Users,
   X,
 } from 'lucide-react-native';
 import { useApp } from '@/lib/store';
@@ -36,7 +38,11 @@ import {
 } from '@/lib/foodDb';
 import { FoodItem, MEAL_TYPES, MealType } from '@/lib/types';
 import { haptic } from '@/lib/haptics';
-import { LiveFood, lookupFoodsCached } from '@/lib/liveLookup';
+import {
+  TieredFood,
+  searchFoodsTiered,
+  shareDish,
+} from '@/lib/tieredSearch';
 import { parseNumber } from '@/lib/utils';
 
 function defaultMeal(): MealType {
@@ -55,14 +61,6 @@ const PREP_PRESETS = [
   'Extra cheese',
 ];
 
-const SOURCE_LABEL: Record<LiveFood['source'], string> = {
-  ai: 'AI',
-  wikipedia: 'WIKI',
-  duckduckgo: 'WEB',
-  mealdb: 'RECIPE',
-  local: 'LOCAL',
-};
-
 export default function FoodSearchScreen() {
   const params = useLocalSearchParams<{ meal?: string }>();
   const { data, addFood, showToast, toggleFavorite, addRecentSearch } = useApp();
@@ -75,7 +73,12 @@ export default function FoodSearchScreen() {
   const [meal, setMeal] = useState<MealType>(initialMeal);
   const [query, setQuery] = useState('');
   const [prepNote, setPrepNote] = useState('');
-  const [liveResults, setLiveResults] = useState<LiveFood[]>([]);
+  const [tiered, setTiered] = useState<TieredFood[]>([]);
+  const [tierCounts, setTierCounts] = useState({
+    local: 0,
+    shared: 0,
+    live: 0,
+  });
   const [liveLoading, setLiveLoading] = useState(false);
   const [liveOffline, setLiveOffline] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
@@ -109,23 +112,25 @@ export default function FoodSearchScreen() {
   const adjustment = useMemo(() => preparationAdjustment(prepNote), [prepNote]);
 
   /**
-   * Live internet lookup. Runs Pollinations AI together with the Wikipedia and
-   * DuckDuckGo fallbacks. Never surfaces an error — if the network is gone we
-   * simply fall back to the bundled database.
+   * Searches the two crowd-sourced tiers — the local device store and the
+   * shared Supabase cloud — and only falls through to the live internet
+   * lookup when those come up short. Never surfaces an error: offline simply
+   * means fewer rows.
    */
-  const runLiveLookup = useCallback(async (term: string) => {
+  const runTieredSearch = useCallback(async (term: string) => {
     const id = requestId.current + 1;
     requestId.current = id;
     setLiveLoading(true);
     setLiveOffline(false);
     try {
-      const found = await lookupFoodsCached(term);
+      const found = await searchFoodsTiered(term);
       if (requestId.current !== id) return;
-      setLiveResults(found);
-      setLiveOffline(found.length === 0);
+      setTiered(found.results);
+      setTierCounts(found.counts);
+      setLiveOffline(found.results.length === 0);
     } catch {
       if (requestId.current !== id) return;
-      setLiveResults([]);
+      setTiered([]);
       setLiveOffline(true);
     } finally {
       if (requestId.current === id) setLiveLoading(false);
@@ -136,16 +141,16 @@ export default function FoodSearchScreen() {
     const trimmed = query.trim();
     if (trimmed.length < 2) {
       requestId.current += 1;
-      setLiveResults([]);
+      setTiered([]);
       setLiveLoading(false);
       setLiveOffline(false);
       return;
     }
     const timer = setTimeout(() => {
-      void runLiveLookup(trimmed);
+      void runTieredSearch(trimmed);
     }, 500);
     return () => clearTimeout(timer);
-  }, [query, runLiveLookup]);
+  }, [query, runTieredSearch]);
 
   const localNames = useMemo(
     () => new Set(localResults.map((item) => item.name.toLowerCase())),
@@ -153,19 +158,19 @@ export default function FoodSearchScreen() {
   );
 
   /**
-   * Live rows are merged into the same shape as local foods so they can be
-   * logged with one tap. Wikipedia/DuckDuckGo hits that carry no macros get
-   * realistic per-serving numbers from the shared estimator.
+   * The crowd-sourced rows are merged into the same shape as local foods so
+   * they can be logged with one tap. Rows that carry no macros (a Wikipedia
+   * summary, a community entry without numbers) get realistic per-serving
+   * values from the shared estimator.
    */
-  const liveItems = useMemo<FoodItem[]>(() => {
-    return liveResults
-      .filter((entry) => !localNames.has(entry.name.toLowerCase()))
+  const tieredItems = useMemo<FoodItem[]>(() => {
+    return tiered
       .map((entry) => {
-        const hasLiveNumbers = entry.calories > 0;
-        const fallback = hasLiveNumbers
+        const hasNumbers = entry.calories > 0;
+        const fallback = hasNumbers
           ? null
           : fuzzySearchLocalFoods(entry.name, 1)[0] ?? null;
-        const estimate = hasLiveNumbers
+        const estimate = hasNumbers
           ? null
           : fallback && fallback.calories > 0
             ? {
@@ -179,22 +184,44 @@ export default function FoodSearchScreen() {
         return {
           id: entry.id,
           name: entry.name,
-          brand: SOURCE_LABEL[entry.source],
+          brand: entry.detail,
           serving: entry.servingSize || estimate?.servingSize || '1 serving',
-          calories: hasLiveNumbers ? entry.calories : estimate?.calories ?? 0,
-          protein: hasLiveNumbers ? entry.protein : estimate?.protein ?? 0,
-          carbs: hasLiveNumbers ? entry.carbs : estimate?.carbs ?? 0,
-          fat: hasLiveNumbers ? entry.fat : estimate?.fat ?? 0,
+          calories: hasNumbers ? entry.calories : estimate?.calories ?? 0,
+          protein: hasNumbers ? entry.protein : estimate?.protein ?? 0,
+          carbs: hasNumbers ? entry.carbs : estimate?.carbs ?? 0,
+          fat: hasNumbers ? entry.fat : estimate?.fat ?? 0,
           description: entry.description,
-          category: 'Live',
-          source: 'live' as const,
+          category: entry.tier === 'shared' ? 'Community' : 'Live',
+          source:
+            entry.tier === 'shared'
+              ? ('shared' as const)
+              : entry.tier === 'local'
+                ? ('local' as const)
+                : ('live' as const),
+          tier: entry.tier,
+          origin: entry.detail,
           allergens: detectAllergens(`${entry.name} ${entry.description}`),
           dietFlags: ['none'] as FoodItem['dietFlags'],
           mealFit: MEAL_TYPES,
         };
       })
       .filter((item) => item.name.length > 1);
-  }, [liveResults, localNames]);
+  }, [tiered]);
+
+  const deviceItems = useMemo(
+    () => tieredItems.filter((item) => item.tier === 'local'),
+    [tieredItems]
+  );
+
+  const sharedItems = useMemo(
+    () => tieredItems.filter((item) => item.tier === 'shared'),
+    [tieredItems]
+  );
+
+  const webItems = useMemo(
+    () => tieredItems.filter((item) => item.tier === 'live'),
+    [tieredItems]
+  );
 
   const logItem = (item: FoodItem) => {
     const calories = Math.round(item.calories * adjustment.caloriesMultiplier);
@@ -211,6 +238,19 @@ export default function FoodSearchScreen() {
       fat,
       source: item.source,
     });
+    // Share anything that came from the crowd-sourced tiers so the next
+    // person searching for it finds it instantly.
+    if (item.tier === 'shared' || item.tier === 'live') {
+      void shareDish({
+        name: item.name,
+        servingSize: item.serving,
+        calories,
+        protein: item.protein,
+        carbs: item.carbs,
+        fat,
+        description: item.description,
+      });
+    }
     showToast(
       adjustment.label
         ? `${item.name} added to ${meal} (${adjustment.label}).`
@@ -249,6 +289,16 @@ export default function FoodSearchScreen() {
       fat: Math.round(estimate.fat * adjustment.fatMultiplier * 10) / 10,
       source: 'manual',
     });
+    // A custom dish joins the shared catalogue for everyone else.
+    void shareDish({
+      name,
+      servingSize: estimate.servingSize || '1 serving',
+      calories: Math.round(estimate.calories * adjustment.caloriesMultiplier),
+      protein: estimate.protein,
+      carbs: estimate.carbs,
+      fat: Math.round(estimate.fat * adjustment.fatMultiplier * 10) / 10,
+      description: '',
+    });
     showToast(`${name} added to ${meal}.`, 'success');
     router.back();
   };
@@ -275,6 +325,16 @@ export default function FoodSearchScreen() {
       fat: Math.round(parseNumber(mFat) * adjustment.fatMultiplier * 10) / 10,
       source: 'manual',
     });
+    // Share the manual entry too, so the next person can one-tap log it.
+    void shareDish({
+      name,
+      servingSize: mServing.trim() || '1 serving',
+      calories: Math.round(calories * adjustment.caloriesMultiplier),
+      protein: parseNumber(mProtein),
+      carbs: parseNumber(mCarbs),
+      fat: Math.round(parseNumber(mFat) * adjustment.fatMultiplier * 10) / 10,
+      description: '',
+    });
     showToast(`${name} added to ${meal}.`, 'success');
     router.back();
   };
@@ -282,7 +342,7 @@ export default function FoodSearchScreen() {
   const showNoResults =
     query.trim().length >= 2 &&
     !liveLoading &&
-    liveItems.length === 0 &&
+    tieredItems.length === 0 &&
     localResults.length === 0;
 
   return (
@@ -592,11 +652,69 @@ export default function FoodSearchScreen() {
             <>
               <View style={styles.sectionHeader}>
                 <View style={styles.globalTitle}>
+                  <Users size={15} color={colors.accent} />
+                  <AppText variant="h3">Shared by the community</AppText>
+                </View>
+                <AppText variant="caption" tone="faint">
+                  {liveLoading ? 'Searching…' : `${tierCounts.shared} in the cloud`}
+                </AppText>
+              </View>
+
+              {!liveLoading && sharedItems.length > 0 ? (
+                <View style={styles.resultList}>
+                  {sharedItems.map((item) => (
+                    <FoodRow
+                      key={item.id}
+                      item={item}
+                      favorite={favoriteIds.has(item.id)}
+                      onPress={() => logItem(item)}
+                      onToggleFavorite={() => toggleFavorite(item)}
+                    />
+                  ))}
+                </View>
+              ) : null}
+
+              {!liveLoading && sharedItems.length === 0 ? (
+                <View style={styles.inlineEmpty}>
+                  <AppText variant="small" tone="muted">
+                    Nothing shared for “{query.trim()}” yet — it will be added the
+                    moment you log it.
+                  </AppText>
+                </View>
+              ) : null}
+
+              {!liveLoading && deviceItems.length > 0 ? (
+                <>
+                  <View style={styles.sectionHeader}>
+                    <View style={styles.globalTitle}>
+                      <Smartphone size={15} color={colors.info} />
+                      <AppText variant="h3">Saved on this device</AppText>
+                    </View>
+                    <AppText variant="caption" tone="faint">
+                      {deviceItems.length} cached
+                    </AppText>
+                  </View>
+                  <View style={styles.resultList}>
+                    {deviceItems.map((item) => (
+                      <FoodRow
+                        key={item.id}
+                        item={item}
+                        favorite={favoriteIds.has(item.id)}
+                        onPress={() => logItem(item)}
+                        onToggleFavorite={() => toggleFavorite(item)}
+                      />
+                    ))}
+                  </View>
+                </>
+              ) : null}
+
+              <View style={styles.sectionHeader}>
+                <View style={styles.globalTitle}>
                   <Globe2 size={15} color={colors.info} />
                   <AppText variant="h3">Live web results</AppText>
                 </View>
                 <AppText variant="caption" tone="faint">
-                  {liveLoading ? 'Searching…' : `${liveItems.length} found`}
+                  {liveLoading ? 'Searching…' : `${webItems.length} found`}
                 </AppText>
               </View>
 
@@ -615,9 +733,9 @@ export default function FoodSearchScreen() {
                 </View>
               ) : null}
 
-              {!liveLoading && liveItems.length > 0 ? (
+              {!liveLoading && webItems.length > 0 ? (
                 <View style={styles.resultList}>
-                  {liveItems.map((item) => (
+                  {webItems.map((item) => (
                     <FoodRow
                       key={item.id}
                       item={item}
@@ -637,8 +755,9 @@ export default function FoodSearchScreen() {
                       Working offline — showing saved dishes
                     </AppText>
                     <AppText variant="caption" tone="faint" style={styles.offlineBody}>
-                      Your local database covers 150+ global and Indian dishes. Log a
-                      custom dish below to keep going.
+                      Your device already knows 150+ global and Indian dishes, plus
+                      everything the community has shared. Log a custom dish below
+                      to keep going.
                     </AppText>
                   </View>
                 </View>
@@ -672,8 +791,10 @@ export default function FoodSearchScreen() {
           ) : null}
 
           <AppText variant="caption" tone="faint" style={styles.footnote}>
-            Live results are fetched from the open web (AI lookup, Wikipedia and
-            DuckDuckGo). Values are per serving and may vary by recipe.
+            Results come from your device, the shared community database and a live
+            web lookup (AI, Wikipedia and TheMealDB). Anything you log is saved on
+            your device and shared with the community. Values are per serving and
+            may vary by recipe.
           </AppText>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -693,6 +814,14 @@ function FoodRow({
   onToggleFavorite: () => void;
 }) {
   const isLive = item.source === 'live';
+  const isShared = item.source === 'shared';
+  const badge = isShared
+    ? 'SHARED'
+    : isLive
+      ? (item.origin ?? 'WEB')
+      : item.origin && item.origin !== 'LOCAL'
+        ? item.origin
+        : 'LOCAL';
   return (
     <View style={styles.row}>
       <Pressable
@@ -701,9 +830,19 @@ function FoodRow({
         accessibilityLabel={`Log ${item.name}, ${item.calories} calories`}
         style={({ pressed }) => [styles.rowMain, pressed && styles.rowPressed]}
       >
-        <View style={[styles.rowBadge, isLive && styles.rowBadgeLive]}>
-          <AppText variant="caption" tone={isLive ? 'accent' : 'muted'} style={styles.rowBadgeText}>
-            {isLive ? 'WEB' : 'LOCAL'}
+        <View
+          style={[
+            styles.rowBadge,
+            isLive && styles.rowBadgeLive,
+            isShared && styles.rowBadgeShared,
+          ]}
+        >
+          <AppText
+            variant="caption"
+            tone={isLive || isShared ? 'accent' : 'muted'}
+            style={styles.rowBadgeText}
+          >
+            {badge}
           </AppText>
         </View>
         <View style={styles.rowText}>
@@ -919,6 +1058,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   rowBadgeLive: { backgroundColor: 'rgba(255,107,0,0.14)' },
+  rowBadgeShared: { backgroundColor: 'rgba(90,160,255,0.16)' },
   rowBadgeText: { fontSize: 8, fontWeight: '800', letterSpacing: 0.4 },
   rowText: { flex: 1, gap: 1 },
   rowName: { fontWeight: '700' },

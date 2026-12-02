@@ -11,6 +11,8 @@ import {
   Dumbbell,
   Plus,
   Search,
+  Smartphone,
+  Users,
   Wifi,
   X,
 } from 'lucide-react-native';
@@ -19,8 +21,12 @@ import { AppText } from './AppText';
 import { Input } from './Input';
 import { EXERCISE_LIBRARY, MUSCLE_GROUPS } from '@/lib/exercises';
 import { Muscle } from '@/lib/types';
-import { LiveExercise, lookupExercisesCached } from '@/lib/liveLookup';
 import { RemoteExercise, searchRemoteExercises } from '@/lib/wger';
+import {
+  TieredExercise,
+  searchExercisesTiered,
+  shareExercise,
+} from '@/lib/tieredSearch';
 
 interface Props {
   visible: boolean;
@@ -40,7 +46,12 @@ export function ExercisePicker({
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Muscle | 'All'>('All');
   const [remote, setRemote] = useState<RemoteExercise[]>([]);
-  const [live, setLive] = useState<LiveExercise[]>([]);
+  const [tiered, setTiered] = useState<TieredExercise[]>([]);
+  const [tierCounts, setTierCounts] = useState({
+    local: 0,
+    shared: 0,
+    live: 0,
+  });
   const [remoteLoading, setRemoteLoading] = useState(false);
   const [remoteTried, setRemoteTried] = useState(false);
   const [customName, setCustomName] = useState('');
@@ -51,7 +62,7 @@ export function ExercisePicker({
       setQuery('');
       setFilter('All');
       setRemote([]);
-      setLive([]);
+      setTiered([]);
       setRemoteLoading(false);
       setRemoteTried(false);
       setCustomName('');
@@ -71,23 +82,31 @@ export function ExercisePicker({
     }).slice(0, 60);
   }, [query, filter]);
 
+  /**
+   * Searches the two crowd-sourced tiers — the local device store and the
+   * shared Supabase cloud — alongside the wger catalogue, and only falls
+   * through to the live internet lookup when those come up short.
+   */
   useEffect(() => {
     const term = query.trim();
     if (!visible || term.length < 3) {
       setRemote([]);
-      setLive([]);
+      setTiered([]);
       setRemoteLoading(false);
       setRemoteTried(false);
       return;
     }
     let active = true;
     const timer = setTimeout(async () => {
-      const [liveFound, wgerFound] = await Promise.all([
-        lookupExercisesCached(term).catch(() => []),
+      const [tieredFound, wgerFound] = await Promise.all([
+        searchExercisesTiered(term).catch(() => null),
         searchRemoteExercises(term).catch(() => []),
       ]);
       if (!active) return;
-      setLive(liveFound);
+      setTiered(tieredFound?.results ?? []);
+      setTierCounts(
+        tieredFound?.counts ?? { local: 0, shared: 0, live: 0 }
+      );
       setRemote(wgerFound);
       setRemoteLoading(false);
       setRemoteTried(true);
@@ -102,23 +121,58 @@ export function ExercisePicker({
     () => new Set(results.map((exercise) => exercise.name.toLowerCase())),
     [results]
   );
-  const liveResults = live.filter(
-    (exercise) => !localNames.has(exercise.name.toLowerCase())
+
+  const deviceResults = useMemo(
+    () =>
+      tiered.filter(
+        (exercise) =>
+          exercise.tier === 'local' &&
+          !localNames.has(exercise.name.toLowerCase())
+      ),
+    [tiered, localNames]
   );
+
+  const sharedResults = useMemo(
+    () =>
+      tiered.filter(
+        (exercise) =>
+          exercise.tier === 'shared' &&
+          !localNames.has(exercise.name.toLowerCase())
+      ),
+    [tiered, localNames]
+  );
+
+  const webResults = useMemo(
+    () =>
+      tiered.filter(
+        (exercise) =>
+          exercise.tier === 'live' &&
+          !localNames.has(exercise.name.toLowerCase())
+      ),
+    [tiered, localNames]
+  );
+
   const remoteResults = remote.filter(
     (exercise) =>
       !localNames.has(exercise.name.toLowerCase()) &&
-      !liveResults.some((entry) => entry.name.toLowerCase() === exercise.name.toLowerCase())
+      !tiered.some((entry) => entry.name.toLowerCase() === exercise.name.toLowerCase())
   );
 
   const addCustom = () => {
     const name = customName.trim();
     if (!name) return;
     onAdd(name, customMuscle);
+    // Share it with the community so the next person finds it instantly.
+    void shareExercise({
+      name,
+      primaryGroup: customMuscle,
+      equipment: 'Bodyweight',
+      description: '',
+    });
     setCustomName('');
   };
 
-  const liveCount = liveResults.length + remoteResults.length;
+  const liveCount = webResults.length + remoteResults.length;
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
@@ -134,7 +188,8 @@ export function ExercisePicker({
             <View style={styles.headerText}>
               <AppText variant="h2">{title}</AppText>
               <AppText variant="caption" tone="faint">
-                {results.length} local · {liveCount} live from the web
+                {results.length} bundled · {deviceResults.length} device ·{' '}
+                {tierCounts.shared} shared · {liveCount} live
               </AppText>
             </View>
             <Pressable
@@ -228,84 +283,90 @@ export function ExercisePicker({
 
             {query.trim().length >= 3 ? (
               <View style={styles.remoteSection}>
-                <View style={styles.remoteHeader}>
-                  <Wifi size={13} color={colors.accent} />
-                  <AppText variant="caption" tone="accent" style={styles.remoteHeaderText}>
-                    LIVE FROM THE WEB
-                  </AppText>
-                  {remoteLoading ? (
-                    <AppText variant="caption" tone="faint">
-                      searching…
+                {deviceResults.length > 0 ? (
+                  <View style={styles.communityHeader}>
+                    <Smartphone size={13} color={colors.info} />
+                    <AppText variant="caption" tone="accent" style={styles.remoteHeaderText}>
+                      SAVED ON THIS DEVICE
                     </AppText>
-                  ) : null}
-                </View>
+                  </View>
+                ) : null}
 
-                {liveResults.map((exercise) => (
-                  <Pressable
+                {deviceResults.map((exercise) => (
+                  <ExerciseRow
                     key={exercise.id}
+                    name={exercise.name}
+                    group={exercise.primaryGroup}
+                    equipment={exercise.equipment}
+                    form={exercise.form}
+                    badge={exercise.detail}
                     onPress={() => onAdd(exercise.name, exercise.muscle)}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Add ${exercise.name}`}
-                    style={({ pressed }) => [
-                      styles.pickerRow,
-                      pressed && styles.pickerRowPressed,
-                    ]}
-                  >
-                    <View style={styles.pickerIcon}>
-                      <Dumbbell size={16} color={colors.accent} />
-                    </View>
-                    <View style={styles.pickerText}>
-                      <AppText variant="small" style={styles.pickerName}>
-                        {exercise.name}
+                  />
+                ))}
+
+                {sharedResults.length > 0 ? (
+                  <View style={styles.communityHeader}>
+                    <Users size={13} color={colors.info} />
+                    <AppText variant="caption" tone="accent" style={styles.remoteHeaderText}>
+                      SHARED BY THE COMMUNITY
+                    </AppText>
+                  </View>
+                ) : null}
+
+                {sharedResults.map((exercise) => (
+                  <ExerciseRow
+                    key={exercise.id}
+                    name={exercise.name}
+                    group={exercise.primaryGroup}
+                    equipment={exercise.equipment}
+                    form={exercise.form}
+                    badge={exercise.detail}
+                    onPress={() => onAdd(exercise.name, exercise.muscle)}
+                  />
+                ))}
+
+                {webResults.length > 0 || remoteResults.length > 0 ? (
+                  <View style={styles.remoteHeader}>
+                    <Wifi size={13} color={colors.accent} />
+                    <AppText variant="caption" tone="accent" style={styles.remoteHeaderText}>
+                      LIVE FROM THE WEB
+                    </AppText>
+                    {remoteLoading ? (
+                      <AppText variant="caption" tone="faint">
+                        searching…
                       </AppText>
-                      <AppText variant="caption" tone="muted">
-                        {exercise.primaryGroup} · {exercise.equipment}
-                      </AppText>
-                      {exercise.form ? (
-                        <AppText variant="caption" tone="faint" style={styles.formText}>
-                          {exercise.form}
-                        </AppText>
-                      ) : null}
-                    </View>
-                    <Plus size={16} color={colors.textFaint} />
-                  </Pressable>
+                    ) : null}
+                  </View>
+                ) : null}
+
+                {webResults.map((exercise) => (
+                  <ExerciseRow
+                    key={exercise.id}
+                    name={exercise.name}
+                    group={exercise.primaryGroup}
+                    equipment={exercise.equipment}
+                    form={exercise.form}
+                    badge={exercise.detail}
+                    onPress={() => onAdd(exercise.name, exercise.muscle)}
+                  />
                 ))}
 
                 {remoteResults.map((exercise) => (
-                  <Pressable
+                  <ExerciseRow
                     key={exercise.id}
+                    name={exercise.name}
+                    group={exercise.muscle}
+                    equipment={exercise.equipment}
+                    form={exercise.form}
+                    badge="WGER"
                     onPress={() => onAdd(exercise.name, exercise.muscle)}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Add ${exercise.name}`}
-                    style={({ pressed }) => [
-                      styles.pickerRow,
-                      pressed && styles.pickerRowPressed,
-                    ]}
-                  >
-                    <View style={styles.pickerIcon}>
-                      <Dumbbell size={16} color={colors.accent} />
-                    </View>
-                    <View style={styles.pickerText}>
-                      <AppText variant="small" style={styles.pickerName}>
-                        {exercise.name}
-                      </AppText>
-                      <AppText variant="caption" tone="muted">
-                        {exercise.muscle} · {exercise.equipment}
-                      </AppText>
-                      {exercise.form ? (
-                        <AppText variant="caption" tone="faint" style={styles.formText}>
-                          {exercise.form}
-                        </AppText>
-                      ) : null}
-                    </View>
-                    <Plus size={16} color={colors.textFaint} />
-                  </Pressable>
+                  />
                 ))}
 
-                {!remoteLoading && remoteTried && liveCount === 0 ? (
+                {!remoteLoading && remoteTried && tiered.length + remoteResults.length === 0 ? (
                   <AppText variant="caption" tone="faint" style={styles.remoteEmpty}>
-                    No online matches for “{query.trim()}”. Add it as a custom exercise
-                    below.
+                    Nothing found for “{query.trim()}” on this device, in the community
+                    database or online. Add it as a custom exercise below.
                   </AppText>
                 ) : null}
               </View>
@@ -363,6 +424,61 @@ export function ExercisePicker({
         </View>
       </View>
     </Modal>
+  );
+}
+
+function ExerciseRow({
+  name,
+  group,
+  equipment,
+  form,
+  badge,
+  onPress,
+}: {
+  name: string;
+  group: string;
+  equipment: string;
+  form?: string;
+  badge?: string;
+  onPress: () => void;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`Add ${name}`}
+      style={({ pressed }) => [
+        styles.pickerRow,
+        pressed && styles.pickerRowPressed,
+      ]}
+    >
+      <View style={styles.pickerIcon}>
+        <Dumbbell size={16} color={colors.accent} />
+      </View>
+      <View style={styles.pickerText}>
+        <View style={styles.rowTitleLine}>
+          <AppText variant="small" style={styles.pickerName} numberOfLines={1}>
+            {name}
+          </AppText>
+          {badge ? (
+            <View style={styles.rowBadge}>
+              <AppText variant="caption" tone="faint" style={styles.rowBadgeText}>
+                {badge}
+              </AppText>
+            </View>
+          ) : null}
+        </View>
+        <AppText variant="caption" tone="muted">
+          {group} · {equipment}
+        </AppText>
+        {form ? (
+          <AppText variant="caption" tone="faint" style={styles.formText}>
+            {form}
+          </AppText>
+        ) : null}
+      </View>
+      <Plus size={16} color={colors.textFaint} />
+    </Pressable>
   );
 }
 
@@ -462,7 +578,18 @@ const styles = StyleSheet.create({
   cautionText: { fontSize: 10 },
   remoteSection: { gap: spacing.sm, marginTop: spacing.md },
   remoteHeader: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  communityHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: spacing.xs },
   remoteHeaderText: { fontWeight: '800', letterSpacing: 0.8, fontSize: 10 },
+  rowTitleLine: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  rowBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: radius.pill,
+    backgroundColor: colors.cardAlt,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  rowBadgeText: { fontSize: 9, fontWeight: '800', letterSpacing: 0.6 },
   remoteEmpty: { lineHeight: 17 },
   customCard: {
     marginTop: spacing.lg,
