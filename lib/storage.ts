@@ -12,6 +12,7 @@ export const emptyUserData: UserData = {
   sessions: [],
   water: 0,
   unit: 'kg',
+  heightUnit: 'cm',
   activeSession: null,
   favoriteFoods: [],
   favoriteItems: [],

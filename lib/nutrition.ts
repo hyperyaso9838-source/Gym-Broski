@@ -284,7 +284,41 @@ function buildWorkoutWeek(profile: Profile): WorkoutDay[] {
   });
 }
 
-export function buildPlan(profile: Profile): Plan {
+const DAY_LABELS = DAY_NAMES;
+
+export function buildEmptyWorkoutWeek(): WorkoutDay[] {
+  return DAY_LABELS.map((day, dayIndex) => ({
+    dayIndex,
+    day,
+    label: 'Unplanned day',
+    focus: 'Add exercises to build this session',
+    isRest: false,
+    exercises: [],
+  }));
+}
+
+export function buildEmptyDiet(): DietDay[] {
+  return DAY_LABELS.map((day, dayIndex) => ({
+    dayIndex,
+    day,
+    meals: [],
+    calories: 0,
+    protein: 0,
+    carbs: 0,
+    fat: 0,
+  }));
+}
+
+export interface BuildPlanOptions {
+  /**
+   * When false (the default) the plan ships with an empty week and no sample
+   * meals so users build their own routine.
+   */
+  includeSamples?: boolean;
+}
+
+export function buildPlan(profile: Profile, options: BuildPlanOptions = {}): Plan {
+  const includeSamples = options.includeSamples ?? false;
   const bmi = calcBmi(profile.weightKg, profile.heightCm);
   const bmr = calcBmr(profile);
   const tdee = calcTdee(profile);
@@ -307,8 +341,8 @@ export function buildPlan(profile: Profile): Plan {
     calorieTarget,
     macros: { protein, carbs, fat },
     hydrationTarget: Math.round(profile.weightKg * 0.14),
-    workoutDays: buildWorkoutWeek(profile),
-    diet: buildDiet(profile, calorieTarget),
+    workoutDays: includeSamples ? buildWorkoutWeek(profile) : buildEmptyWorkoutWeek(),
+    diet: includeSamples ? buildDiet(profile, calorieTarget) : buildEmptyDiet(),
     generatedAt: new Date().toISOString(),
   };
 }

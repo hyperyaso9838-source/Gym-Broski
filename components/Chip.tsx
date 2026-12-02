@@ -64,7 +64,7 @@ const styles = StyleSheet.create({
   },
   selected: {
     backgroundColor: colors.accentSoft,
-    borderColor: 'rgba(201,245,63,0.45)',
+    borderColor: 'rgba(255,107,0,0.45)',
   },
   pressed: { opacity: 0.75 },
   textWrap: { gap: 1 },

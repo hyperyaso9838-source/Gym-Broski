@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
@@ -21,16 +21,26 @@ import { Button } from '@/components/Button';
 import { Input } from '@/components/Input';
 import { Segmented } from '@/components/Segmented';
 import { ACTIVITY_LABELS } from '@/lib/nutrition';
-import { Unit } from '@/lib/types';
-import { formatNumber, titleCase } from '@/lib/utils';
+import { HeightUnit, Unit } from '@/lib/types';
+import {
+  cmToFeetInches,
+  kgToLb,
+  lbToKg,
+  round,
+  titleCase,
+  formatNumber,
+} from '@/lib/utils';
 import { haptic } from '@/lib/haptics';
+import { currentVersion } from '@/lib/update';
 
 export default function ProfileScreen() {
-  const { data, session, setUnit, signOut, resetDemo, updateWeight } = useApp();
+  const { data, session, setUnit, setHeightUnit, signOut, resetDemo, updateWeight } = useApp();
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const [weightInput, setWeightInput] = useState(
-    data.profile ? String(data.profile.weightKg) : ''
+    data.profile
+      ? String(round(data.unit === 'lb' ? kgToLb(data.profile.weightKg) : data.profile.weightKg, 1))
+      : ''
   );
 
   const profile = data.profile;
@@ -42,6 +52,18 @@ export default function ProfileScreen() {
     .slice(0, 2)
     .join('')
     .toUpperCase();
+
+  useEffect(() => {
+    if (!data.profile) return;
+    setWeightInput(
+      String(
+        round(
+          data.unit === 'lb' ? kgToLb(data.profile.weightKg) : data.profile.weightKg,
+          1
+        )
+      )
+    );
+  }, [data.unit, data.profile?.weightKg]);
 
   const handleSignOut = async () => {
     haptic('medium');
@@ -58,7 +80,8 @@ export default function ProfileScreen() {
   const saveWeight = () => {
     const value = Number(weightInput.replace(',', '.'));
     haptic('light');
-    updateWeight(value);
+    if (!Number.isFinite(value) || value <= 0) return;
+    updateWeight(data.unit === 'lb' ? lbToKg(value) : value);
   };
 
   return (
@@ -123,10 +146,10 @@ export default function ProfileScreen() {
                   Weight
                 </AppText>
                 <AppText variant="h2" style={styles.statValue}>
-                  {profile.weightKg}
+                  {round(data.unit === 'lb' ? kgToLb(profile.weightKg) : profile.weightKg, 1)}
                 </AppText>
                 <AppText variant="caption" tone="faint">
-                  kg
+                  {data.unit}
                 </AppText>
               </View>
               <View style={styles.statTile}>
@@ -134,10 +157,14 @@ export default function ProfileScreen() {
                   Height
                 </AppText>
                 <AppText variant="h2" style={styles.statValue}>
-                  {profile.heightCm}
+                  {data.heightUnit === 'ft'
+                    ? `${cmToFeetInches(profile.heightCm).feet} ft ${
+                        cmToFeetInches(profile.heightCm).inches
+                      } in`
+                    : Math.round(profile.heightCm)}
                 </AppText>
                 <AppText variant="caption" tone="faint">
-                  cm
+                  {data.heightUnit === 'ft' ? 'ft / in' : 'cm'}
                 </AppText>
               </View>
               <View style={styles.statTile}>
@@ -191,7 +218,7 @@ export default function ProfileScreen() {
                   Edit my plan
                 </AppText>
                 <AppText variant="caption" tone="faint">
-                  Recalculate calories, macros, workouts, and meals
+                  Recalculate calories and macros, and set your units
                 </AppText>
               </View>
               <ArrowRight size={17} color={colors.textFaint} />
@@ -213,12 +240,12 @@ export default function ProfileScreen() {
               </View>
               <View style={styles.weightRow}>
                 <Input
-                  label="Current weight (kg)"
+                  label={`Current weight (${data.unit})`}
                   value={weightInput}
                   onChangeText={setWeightInput}
                   keyboardType="decimal-pad"
                   inputMode="decimal"
-                  placeholder="76"
+                  placeholder={data.unit === 'lb' ? '167' : '76'}
                   containerStyle={styles.weightInput}
                 />
                 <Button
@@ -257,6 +284,31 @@ export default function ProfileScreen() {
               onChange={(unit) => {
                 haptic('light');
                 setUnit(unit);
+              }}
+              style={styles.unitSegmented}
+            />
+          </View>
+        </Card>
+
+        <Card style={styles.preferenceCard}>
+          <View style={styles.preferenceText}>
+            <AppText variant="body" style={styles.preferenceTitle}>
+              Height unit
+            </AppText>
+            <AppText variant="caption" tone="faint">
+              Used for your height inputs and plan edits
+            </AppText>
+          </View>
+          <View style={styles.unitWrap}>
+            <Segmented<HeightUnit>
+              options={[
+                { label: 'cm', value: 'cm' },
+                { label: 'ft / in', value: 'ft' },
+              ]}
+              value={data.heightUnit ?? 'cm'}
+              onChange={(unit) => {
+                haptic('light');
+                setHeightUnit(unit);
               }}
               style={styles.unitSegmented}
             />
@@ -360,7 +412,7 @@ export default function ProfileScreen() {
           <View style={styles.footerBrand}>
             <User size={12} color={colors.textFaint} />
             <AppText variant="caption" tone="faint">
-              Forge · v1.0.0
+              FORGE · v{currentVersion()}
             </AppText>
           </View>
         </View>

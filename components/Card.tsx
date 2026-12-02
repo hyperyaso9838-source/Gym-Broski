@@ -37,7 +37,7 @@ const styles = StyleSheet.create({
   },
   accent: {
     backgroundColor: colors.accentSoft,
-    borderColor: 'rgba(201,245,63,0.28)',
+    borderColor: 'rgba(255,107,0,0.28)',
   },
   padded: {
     padding: spacing.lg,

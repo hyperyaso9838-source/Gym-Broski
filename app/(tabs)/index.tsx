@@ -18,6 +18,7 @@ import {
   ShieldCheck,
   Sparkles,
   Target,
+  UtensilsCrossed,
 } from 'lucide-react-native';
 import { useApp } from '@/lib/store';
 import { colors, radius, spacing } from '@/lib/theme';
@@ -108,7 +109,7 @@ export default function PlanScreen() {
       router.push('/workout/active');
       return;
     }
-    if (!workout || workout.isRest) {
+    if (!workout || workout.isRest || workout.exercises.length === 0) {
       router.navigate('/workouts');
       return;
     }
@@ -197,7 +198,7 @@ export default function PlanScreen() {
         style={styles.heroPress}
       >
         <LinearGradient
-          colors={isRest ? ['#20202A', '#16161C'] : ['#D8FF58', '#A8D62F']}
+          colors={isRest ? ['#20202A', '#16161C'] : ['#FF8A2B', '#FF6B00']}
           start={{ x: 0, y: 0 }}
           end={{ x: 1, y: 1 }}
           style={[styles.hero, isRest && styles.heroRest]}
@@ -231,13 +232,19 @@ export default function PlanScreen() {
               variant="display"
               style={[styles.heroTitle, isRest && styles.heroTitleRest]}
             >
-              {isRest ? 'Rest & Recover' : workout?.label}
+              {isRest
+                ? 'Rest & Recover'
+                : workout && workout.exercises.length > 0
+                  ? workout.label
+                  : 'Plan your week'}
             </AppText>
             <AppText
               variant="small"
               style={[styles.heroFocus, isRest && styles.heroFocusRest]}
             >
-              {workout?.focus}
+              {workout?.exercises.length
+                ? workout?.focus
+                : 'Build your week in Workouts — add the exercises you want to train.'}
             </AppText>
           </View>
 
@@ -249,7 +256,9 @@ export default function PlanScreen() {
               >
                 {isRest
                   ? 'Mobility · Sleep · Hydration'
-                  : `${workout?.exercises.length ?? 0} exercises · ~${estimateMinutes(workout as WorkoutDay)} min`}
+                  : workout?.exercises.length
+                    ? `${workout.exercises.length} exercises · ~${estimateMinutes(workout as WorkoutDay)} min`
+                    : 'No exercises planned yet'}
               </AppText>
             </View>
             <View style={[styles.heroCta, isRest && styles.heroCtaRest]}>
@@ -350,6 +359,25 @@ export default function PlanScreen() {
         onAction={() => router.navigate('/nutrition')}
       />
       <Card style={styles.mealsCard}>
+        {diet && diet.meals.length === 0 ? (
+          <View style={styles.emptyMeals}>
+            <UtensilsCrossed size={20} color={colors.textFaint} />
+            <AppText variant="small" tone="muted" style={styles.emptyMealsText}>
+              No meals are planned yet. Log what you eat in Nutrition and your
+              targets will track automatically.
+            </AppText>
+            <Pressable
+              onPress={() => router.navigate('/nutrition')}
+              accessibilityRole="button"
+              accessibilityLabel="Open nutrition tracker"
+              style={styles.emptyMealsAction}
+            >
+              <AppText variant="caption" tone="accent" style={styles.emptyMealsActionText}>
+                Open tracker
+              </AppText>
+            </Pressable>
+          </View>
+        ) : null}
         {diet?.meals.map((meal) => {
           const logged = loggedMeals.has(`${meal.type}|${meal.name}`);
           return (
@@ -455,7 +483,9 @@ export default function PlanScreen() {
                 <AppText variant="caption" tone="faint" numberOfLines={1}>
                   {day.isRest
                     ? 'Rest · mobility and recovery'
-                    : `${day.focus} · ${day.exercises.length} exercises`}
+                    : day.exercises.length === 0
+                      ? 'No exercises yet · build this day in Workouts'
+                      : `${day.focus} · ${day.exercises.length} exercises`}
                 </AppText>
               </View>
               {open ? (
@@ -825,7 +855,7 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
   },
   weekRowToday: {
-    borderColor: 'rgba(201,245,63,0.35)',
+    borderColor: 'rgba(255,107,0,0.35)',
     backgroundColor: colors.cardAlt,
   },
   dayBadge: {
@@ -881,6 +911,15 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     padding: spacing.lg,
   },
+  emptyMeals: { alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.md },
+  emptyMealsText: { textAlign: 'center', lineHeight: 19 },
+  emptyMealsAction: {
+    backgroundColor: colors.accentSoft,
+    borderRadius: radius.pill,
+    paddingVertical: 6,
+    paddingHorizontal: 14,
+  },
+  emptyMealsActionText: { fontWeight: '700' },
   editText: { flex: 1, gap: 2 },
   editTitle: { fontWeight: '700' },
 });

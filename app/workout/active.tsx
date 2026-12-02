@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   KeyboardAvoidingView,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -12,7 +11,6 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import {
-  AlertTriangle,
   Check,
   CheckCircle2,
   Clock,
@@ -20,7 +18,6 @@ import {
   Flame,
   Minus,
   Plus,
-  Search,
   Trash2,
   Trophy,
   X,
@@ -30,9 +27,8 @@ import { colors, font, layout, radius, spacing } from '@/lib/theme';
 import { AppText } from '@/components/AppText';
 import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
-import { Input } from '@/components/Input';
 import { Skeleton } from '@/components/Skeleton';
-import { EXERCISE_LIBRARY, MUSCLE_GROUPS } from '@/lib/exercises';
+import { ExercisePicker } from '@/components/ExercisePicker';
 import {
   ExerciseLog,
   Muscle,
@@ -52,6 +48,9 @@ import {
 import { computeCalories, computeVolume } from '@/lib/workout';
 import { haptic } from '@/lib/haptics';
 
+const MAX_WORKOUT_MINUTES = 300;
+const MAX_WORKOUT_SECONDS = MAX_WORKOUT_MINUTES * 60;
+
 export default function ActiveWorkoutScreen() {
   const {
     data,
@@ -62,7 +61,9 @@ export default function ActiveWorkoutScreen() {
     showToast,
   } = useApp();
   const active = data.activeSession;
-  const [elapsed, setElapsed] = useState(0);
+  const [baseElapsed, setBaseElapsed] = useState(0);
+  const [timerEditorOpen, setTimerEditorOpen] = useState(false);
+  const [timerInput, setTimerInput] = useState('');
   const [pickerOpen, setPickerOpen] = useState(false);
   const [discardConfirm, setDiscardConfirm] = useState(false);
   const [summary, setSummary] = useState<WorkoutSession | null>(null);
@@ -77,11 +78,31 @@ export default function ActiveWorkoutScreen() {
   useEffect(() => {
     if (!active || summary) return;
     const start = new Date(active.startedAt).getTime();
-    const tick = () => setElapsed(Math.max(0, Math.floor((Date.now() - start) / 1000)));
+    const tick = () =>
+      setBaseElapsed(Math.max(0, Math.floor((Date.now() - start) / 1000)));
     tick();
     const id = setInterval(tick, 1000);
     return () => clearInterval(id);
   }, [active?.id, active?.startedAt, summary]);
+
+  // The stored duration acts as a manual offset so the timer can be adjusted
+  // by the user and still survives leaving the screen.
+  const manualOffset = active?.durationSec ?? 0;
+  const elapsed = Math.min(MAX_WORKOUT_SECONDS, Math.max(0, baseElapsed + manualOffset));
+
+  const openTimerEditor = () => {
+    setTimerInput(String(Math.round(elapsed / 60)));
+    setTimerEditorOpen(true);
+  };
+
+  const applyTimer = (minutes: number) => {
+    const safe = Math.max(0, Math.min(MAX_WORKOUT_MINUTES, Math.round(minutes)));
+    const target = safe * 60;
+    const offset = target - baseElapsed;
+    updateActiveSession((session) => ({ ...session, durationSec: offset }));
+    setTimerEditorOpen(false);
+    showToast(`Timer set to ${safe} min.`, 'success');
+  };
 
   const volume = useMemo(
     () => (active ? computeVolume(active.exercises) : 0),
@@ -256,14 +277,22 @@ export default function ActiveWorkoutScreen() {
           >
             <X size={20} color={colors.text} />
           </Pressable>
-          <View style={styles.headerCenter}>
+          <Pressable
+            onPress={openTimerEditor}
+            accessibilityRole="button"
+            accessibilityLabel="Edit workout duration"
+            style={styles.headerCenter}
+          >
             <AppText variant="caption" tone="faint">
               ACTIVE SESSION
             </AppText>
             <AppText variant="h3" style={styles.timer}>
               {formatDuration(elapsed)}
             </AppText>
-          </View>
+            <AppText variant="caption" tone="accent" style={styles.timerHint}>
+              Tap to edit
+            </AppText>
+          </Pressable>
           <View style={styles.unitToggle}>
             {(['kg', 'lb'] as Unit[]).map((u) => (
               <Pressable
@@ -285,6 +314,82 @@ export default function ActiveWorkoutScreen() {
             ))}
           </View>
         </View>
+
+        {timerEditorOpen ? (
+          <View style={styles.timerEditor}>
+            <View style={styles.timerEditorHeader}>
+              <AppText variant="label" tone="muted">
+                Set duration
+              </AppText>
+              <Pressable
+                onPress={() => setTimerEditorOpen(false)}
+                accessibilityRole="button"
+                accessibilityLabel="Close duration editor"
+                hitSlop={8}
+              >
+                <X size={16} color={colors.textFaint} />
+              </Pressable>
+            </View>
+            <View style={styles.timerEditorRow}>
+              <Pressable
+                onPress={() =>
+                  applyTimer(Math.max(0, (parseNumber(timerInput) || 0) - 5))
+                }
+                accessibilityRole="button"
+                accessibilityLabel="Subtract 5 minutes"
+                style={styles.timerStep}
+              >
+                <Minus size={16} color={colors.textMuted} />
+              </Pressable>
+              <View style={styles.timerInputWrap}>
+                <TextInput
+                  value={timerInput}
+                  onChangeText={setTimerInput}
+                  keyboardType="number-pad"
+                  inputMode="numeric"
+                  placeholder="45"
+                  placeholderTextColor={colors.textFaint}
+                  style={styles.timerInput}
+                  selectionColor={colors.accent}
+                  accessibilityLabel="Duration in minutes"
+                  maxLength={3}
+                />
+                <AppText variant="caption" tone="faint">
+                  minutes (max {MAX_WORKOUT_MINUTES})
+                </AppText>
+              </View>
+              <Pressable
+                onPress={() =>
+                  applyTimer((parseNumber(timerInput) || 0) + 5)
+                }
+                accessibilityRole="button"
+                accessibilityLabel="Add 5 minutes"
+                style={styles.timerStep}
+              >
+                <Plus size={16} color={colors.textMuted} />
+              </Pressable>
+            </View>
+            <View style={styles.timerEditorActions}>
+              <Button
+                label="Apply"
+                size="sm"
+                onPress={() => applyTimer(parseNumber(timerInput))}
+                style={styles.timerApply}
+              />
+              <Button
+                label="Reset to clock"
+                size="sm"
+                variant="ghost"
+                onPress={() => {
+                  updateActiveSession((session) => ({ ...session, durationSec: 0 }));
+                  setTimerEditorOpen(false);
+                  showToast('Timer reset to the wall clock.', 'info');
+                }}
+                style={styles.timerReset}
+              />
+            </View>
+          </View>
+        ) : null}
 
         <ScrollView
           contentContainerStyle={styles.scroll}
@@ -635,149 +740,6 @@ function RestBar({
   );
 }
 
-function ExercisePicker({
-  visible,
-  injuries,
-  onClose,
-  onAdd,
-}: {
-  visible: boolean;
-  injuries: string[];
-  onClose: () => void;
-  onAdd: (name: string, muscle: Muscle) => void;
-}) {
-  const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<Muscle | 'All'>('All');
-
-  useEffect(() => {
-    if (!visible) {
-      setQuery('');
-      setFilter('All');
-    }
-  }, [visible]);
-
-  const results = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return EXERCISE_LIBRARY.filter((exercise) => {
-      if (filter !== 'All' && exercise.muscle !== filter) return false;
-      if (!q) return true;
-      return (
-        exercise.name.toLowerCase().includes(q) ||
-        exercise.muscle.toLowerCase().includes(q) ||
-        exercise.equipment.toLowerCase().includes(q)
-      );
-    }).slice(0, 60);
-  }, [query, filter]);
-
-  return (
-    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <View style={styles.modalBackdrop}>
-        <Pressable style={styles.modalDismiss} onPress={onClose} accessibilityLabel="Close exercise picker" />
-        <View style={styles.modalSheet}>
-          <View style={styles.modalHandle} />
-          <View style={styles.modalHeader}>
-            <View>
-              <AppText variant="h2">Add exercise</AppText>
-              <AppText variant="caption" tone="faint">
-                {results.length} movements available
-              </AppText>
-            </View>
-            <Pressable
-              onPress={onClose}
-              accessibilityRole="button"
-              accessibilityLabel="Close exercise picker"
-              style={styles.close}
-            >
-              <X size={19} color={colors.text} />
-            </Pressable>
-          </View>
-
-          <View style={styles.pickerSearch}>
-            <Input
-              value={query}
-              onChangeText={setQuery}
-              placeholder="Search exercises or equipment"
-              autoCapitalize="none"
-              right={<Search size={16} color={colors.textFaint} />}
-            />
-          </View>
-
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.filterRow}
-          >
-            {(['All', ...MUSCLE_GROUPS] as (Muscle | 'All')[]).map((group) => (
-              <Pressable
-                key={group}
-                onPress={() => setFilter(group)}
-                accessibilityRole="button"
-                accessibilityState={{ selected: filter === group }}
-                style={[styles.filterChip, filter === group && styles.filterChipActive]}
-              >
-                <AppText
-                  variant="caption"
-                  tone={filter === group ? 'accent' : 'muted'}
-                  style={styles.filterText}
-                >
-                  {group}
-                </AppText>
-              </Pressable>
-            ))}
-          </ScrollView>
-
-          <ScrollView
-            contentContainerStyle={styles.pickerList}
-            showsVerticalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
-          >
-            {results.map((exercise) => {
-              const unsafe = exercise.avoidFor.filter((injury) => injuries.includes(injury));
-              return (
-                <Pressable
-                  key={`${exercise.name}-${exercise.muscle}`}
-                  onPress={() => onAdd(exercise.name, exercise.muscle)}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Add ${exercise.name}`}
-                  style={({ pressed }) => [styles.pickerRow, pressed && styles.pickerRowPressed]}
-                >
-                  <View style={styles.pickerIcon}>
-                    <Dumbbell size={16} color={colors.accent} />
-                  </View>
-                  <View style={styles.pickerText}>
-                    <AppText variant="small" style={styles.pickerName}>
-                      {exercise.name}
-                    </AppText>
-                    <AppText variant="caption" tone="faint">
-                      {exercise.muscle} · {exercise.equipment}
-                    </AppText>
-                    {unsafe.length > 0 ? (
-                      <View style={styles.caution}>
-                        <AlertTriangle size={11} color={colors.fat} />
-                        <AppText variant="caption" tone="faint" style={styles.cautionText}>
-                          Loads {unsafe.map((injury) => injury.replace('_', ' ')).join(', ')} — you flagged this
-                        </AppText>
-                      </View>
-                    ) : null}
-                  </View>
-                  <Plus size={16} color={colors.textFaint} />
-                </Pressable>
-              );
-            })}
-            {results.length === 0 ? (
-              <View style={styles.pickerEmpty}>
-                <AppText variant="small" tone="muted" style={styles.pickerEmptyText}>
-                  No exercises match “{query}”. Try another name or clear the filter.
-                </AppText>
-              </View>
-            ) : null}
-          </ScrollView>
-        </View>
-      </View>
-    </Modal>
-  );
-}
-
 function SummaryView({
   session,
   unit,
@@ -925,6 +887,59 @@ const styles = StyleSheet.create({
   },
   headerCenter: { flex: 1, alignItems: 'center', gap: 1 },
   timer: { fontVariant: ['tabular-nums'] },
+  timerHint: { fontSize: 9, fontWeight: '700' },
+  timerEditor: {
+    marginHorizontal: layout.screenPadding,
+    marginTop: spacing.md,
+    backgroundColor: colors.card,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    padding: spacing.md,
+    gap: spacing.md,
+    width: '100%',
+    maxWidth: layout.maxWidth,
+    alignSelf: 'center',
+  },
+  timerEditorHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  timerEditorRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.lg,
+  },
+  timerStep: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    backgroundColor: colors.cardAlt,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  timerInputWrap: { alignItems: 'center', gap: 2, minWidth: 120 },
+  timerInput: {
+    minWidth: 100,
+    textAlign: 'center',
+    color: colors.text,
+    fontSize: 26,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+    outlineStyle: 'none',
+  } as never,
+  timerEditorActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.sm,
+  },
+  timerApply: { minWidth: 120 },
+  timerReset: { flex: 1 },
   unitToggle: {
     flexDirection: 'row',
     backgroundColor: colors.cardAlt,
@@ -956,7 +971,7 @@ const styles = StyleSheet.create({
     gap: 5,
     backgroundColor: colors.accentSoft,
     borderWidth: 1,
-    borderColor: 'rgba(201,245,63,0.3)',
+    borderColor: 'rgba(255,107,0,0.3)',
     borderRadius: radius.pill,
     paddingVertical: 8,
     paddingHorizontal: spacing.md,
@@ -969,7 +984,7 @@ const styles = StyleSheet.create({
     gap: spacing.md,
     backgroundColor: colors.card,
     borderWidth: 1,
-    borderColor: 'rgba(201,245,63,0.3)',
+    borderColor: 'rgba(255,107,0,0.3)',
     borderRadius: radius.md,
     paddingVertical: spacing.sm,
     paddingHorizontal: spacing.md,
@@ -1156,89 +1171,6 @@ const styles = StyleSheet.create({
   },
   emptyTitle: { textAlign: 'center' },
   emptyText: { textAlign: 'center', maxWidth: 320, lineHeight: 20 },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: colors.overlay,
-    justifyContent: 'flex-end',
-  },
-  modalDismiss: { flex: 1 },
-  modalSheet: {
-    maxHeight: '88%',
-    backgroundColor: colors.bgSoft,
-    borderTopLeftRadius: radius.xxl,
-    borderTopRightRadius: radius.xxl,
-    borderWidth: 1,
-    borderColor: colors.border,
-    paddingTop: spacing.sm,
-  },
-  modalHandle: {
-    width: 40,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: colors.borderStrong,
-    alignSelf: 'center',
-    marginBottom: spacing.md,
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: layout.screenPadding,
-    gap: spacing.md,
-  },
-  pickerSearch: {
-    paddingHorizontal: layout.screenPadding,
-    paddingTop: spacing.md,
-  },
-  filterRow: {
-    paddingHorizontal: layout.screenPadding,
-    gap: spacing.sm,
-    paddingVertical: spacing.md,
-  },
-  filterChip: {
-    paddingVertical: 7,
-    paddingHorizontal: 13,
-    borderRadius: radius.pill,
-    backgroundColor: colors.card,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  filterChipActive: {
-    backgroundColor: colors.accentSoft,
-    borderColor: 'rgba(201,245,63,0.4)',
-  },
-  filterText: { fontWeight: '600' },
-  pickerList: {
-    paddingHorizontal: layout.screenPadding,
-    paddingBottom: spacing.xxxl,
-    gap: spacing.sm,
-  },
-  pickerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.md,
-    backgroundColor: colors.card,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: radius.md,
-    padding: spacing.md,
-    minHeight: 62,
-  },
-  pickerRowPressed: { backgroundColor: colors.cardAlt },
-  pickerIcon: {
-    width: 36,
-    height: 36,
-    borderRadius: 11,
-    backgroundColor: colors.accentSoft,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  pickerText: { flex: 1, gap: 1 },
-  pickerName: { fontWeight: '700' },
-  caution: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 },
-  cautionText: { fontSize: 10 },
-  pickerEmpty: { paddingVertical: spacing.xl, alignItems: 'center' },
-  pickerEmptyText: { textAlign: 'center' },
   summaryScroll: {
     flexGrow: 1,
     paddingHorizontal: layout.screenPadding,

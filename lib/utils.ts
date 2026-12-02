@@ -90,6 +90,26 @@ export function lbToKg(lb: number): number {
   return lb / 2.20462;
 }
 
+export function cmToFeetInches(cm: number): { feet: number; inches: number } {
+  const totalInches = Math.max(0, cm) / 2.54;
+  const feet = Math.floor(totalInches / 12);
+  const inches = Math.round(totalInches - feet * 12);
+  if (inches === 12) return { feet: feet + 1, inches: 0 };
+  return { feet, inches };
+}
+
+export function feetInchesToCm(feet: number, inches: number): number {
+  const safeFeet = Number.isFinite(feet) ? Math.max(0, feet) : 0;
+  const safeInches = Number.isFinite(inches) ? Math.min(11.9, Math.max(0, inches)) : 0;
+  return safeFeet * 30.48 + safeInches * 2.54;
+}
+
+export function formatHeight(cm: number, unit: 'cm' | 'ft'): string {
+  if (unit === 'cm') return `${Math.round(cm)} cm`;
+  const { feet, inches } = cmToFeetInches(cm);
+  return `${feet} ft ${inches} in`;
+}
+
 export function parseNumber(value: string): number {
   const n = parseFloat(value.replace(',', '.'));
   return Number.isFinite(n) ? n : 0;

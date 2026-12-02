@@ -1,24 +1,19 @@
 import React from 'react';
 import { Redirect } from 'expo-router';
-import { StyleSheet, View } from 'react-native';
-import { Activity } from 'lucide-react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { useApp } from '@/lib/store';
-import { colors, radius, spacing } from '@/lib/theme';
-import { AppText } from '@/components/AppText';
+import { colors, font, radius, spacing } from '@/lib/theme';
+import { ForgeLogo } from '@/components/ForgeLogo';
 import { Skeleton } from '@/components/Skeleton';
 
 function BootScreen() {
   return (
     <View style={styles.boot}>
-      <View style={styles.logo}>
-        <Activity color={colors.onAccent} size={30} strokeWidth={2.6} />
-      </View>
-      <AppText variant="h2" style={styles.brand}>
-        Forge
-      </AppText>
-      <AppText variant="small" tone="muted" style={styles.tagline}>
+      <ForgeLogo size={78} />
+      <Text style={styles.brand}>FORGE</Text>
+      <Text style={styles.tagline}>
         Training, nutrition, and recovery in one place.
-      </AppText>
+      </Text>
       <View style={styles.skeletonWrap}>
         <Skeleton height={84} borderRadius={radius.lg} />
         <Skeleton height={120} borderRadius={radius.lg} />
@@ -45,17 +40,20 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.xl,
     gap: spacing.sm,
   },
-  logo: {
-    width: 64,
-    height: 64,
-    borderRadius: 20,
-    backgroundColor: colors.accent,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: spacing.sm,
+  brand: {
+    color: colors.text,
+    fontSize: font.display,
+    fontWeight: '900',
+    letterSpacing: 6,
+    marginTop: spacing.md,
+    marginLeft: 6,
   },
-  brand: { letterSpacing: -0.4 },
-  tagline: { textAlign: 'center' },
+  tagline: {
+    color: colors.textMuted,
+    fontSize: font.small,
+    fontWeight: '500',
+    textAlign: 'center',
+  },
   skeletonWrap: {
     width: '100%',
     maxWidth: 420,

@@ -19,7 +19,8 @@ export function PlanMissing() {
         </AppText>
         <AppText variant="small" tone="muted" style={styles.text}>
           Your saved plan is missing or out of date. Answer a few quick questions and
-          we’ll regenerate your calories, split, and meals.
+          we’ll recalculate your calories and macros. Your weekly plan stays yours to
+          build.
         </AppText>
         <Button
           label="Rebuild my plan"

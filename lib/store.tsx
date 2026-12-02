@@ -31,12 +31,15 @@ import {
   ExerciseLog,
   FoodEntry,
   FoodItem,
+  HeightUnit,
   MealType,
   PlannedMeal,
+  Plan,
   Profile,
   SessionUser,
   Unit,
   UserData,
+  WorkoutDay,
   WorkoutSession,
 } from './types';
 import { dateKey, uid } from './utils';
@@ -80,6 +83,8 @@ interface AppContextValue {
   removeFood: (id: string) => void;
   addWater: (delta: number) => void;
   setUnit: (unit: Unit) => void;
+  setHeightUnit: (unit: HeightUnit) => void;
+  updatePlanDay: (dayIndex: number, updater: (day: WorkoutDay) => WorkoutDay) => void;
   toggleFavorite: (item: FoodItem) => void;
   addRecentSearch: (term: string) => void;
   logPlannedMeal: (meal: PlannedMeal) => FoodEntry;
@@ -212,8 +217,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const saveProfile = useCallback(
     (profile: Profile) => {
-      const plan = buildPlan(profile);
-      updateData((prev) => ({ ...prev, profile, plan }));
+      updateData((prev) => {
+        const base = buildPlan(profile);
+        // Keep the week the user built themselves; only targets are recalculated.
+        const previousDays = prev.plan?.workoutDays ?? [];
+        const workoutDays = base.workoutDays.map((day) => {
+          const existing = previousDays.find((item) => item.dayIndex === day.dayIndex);
+          if (!existing || existing.exercises.length === 0) return day;
+          return {
+            ...day,
+            label: existing.label,
+            focus: existing.focus,
+            exercises: existing.exercises,
+          };
+        });
+        const plan: Plan = { ...base, workoutDays };
+        return { ...prev, profile, plan };
+      });
       showToast('Your plan is ready.', 'success');
     },
     [showToast, updateData]
@@ -263,6 +283,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const setUnit = useCallback(
     (unit: Unit) => {
       updateData((prev) => ({ ...prev, unit }));
+    },
+    [updateData]
+  );
+
+  const setHeightUnit = useCallback(
+    (unit: HeightUnit) => {
+      updateData((prev) => ({ ...prev, heightUnit: unit }));
+    },
+    [updateData]
+  );
+
+  const updatePlanDay = useCallback(
+    (dayIndex: number, updater: (day: WorkoutDay) => WorkoutDay) => {
+      updateData((prev) => {
+        if (!prev.plan) return prev;
+        const days = prev.plan.workoutDays.map((day) =>
+          day.dayIndex === dayIndex ? updater(day) : day
+        );
+        return { ...prev, plan: { ...prev.plan, workoutDays: days } };
+      });
     },
     [updateData]
   );
@@ -326,7 +366,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       updateData((prev) => {
         if (!prev.profile) return prev;
         const profile: Profile = { ...prev.profile, weightKg: safe };
-        return { ...prev, profile, plan: buildPlan(profile) };
+        const base = buildPlan(profile);
+        const plan: Plan = {
+          ...base,
+          workoutDays: prev.plan?.workoutDays ?? base.workoutDays,
+          diet: prev.plan?.diet ?? base.diet,
+        };
+        return { ...prev, profile, plan };
       });
       showToast('Plan updated for your new weight.', 'success');
     },
@@ -441,6 +487,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       removeFood,
       addWater,
       setUnit,
+      setHeightUnit,
+      updatePlanDay,
       toggleFavorite,
       addRecentSearch,
       logPlannedMeal,
@@ -467,6 +515,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       removeFood,
       addWater,
       setUnit,
+      setHeightUnit,
+      updatePlanDay,
       toggleFavorite,
       addRecentSearch,
       logPlannedMeal,

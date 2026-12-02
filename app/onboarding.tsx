@@ -29,15 +29,19 @@ import {
   DietPref,
   Gender,
   Goal,
+  HeightUnit,
   Injury,
   Profile,
+  Unit,
 } from '@/lib/types';
 import { colors, font, layout, radius, spacing } from '@/lib/theme';
 import { AppText } from '@/components/AppText';
 import { Button } from '@/components/Button';
 import { Chip } from '@/components/Chip';
 import { Input } from '@/components/Input';
+import { Segmented } from '@/components/Segmented';
 import { ProgressRing } from '@/components/ProgressRing';
+import { cmToFeetInches, feetInchesToCm, kgToLb, lbToKg, round } from '@/lib/utils';
 import { haptic } from '@/lib/haptics';
 
 const TOTAL_STEPS = 6;
@@ -90,7 +94,7 @@ function toggle<T>(list: T[], value: T): T[] {
 }
 
 export default function OnboardingScreen() {
-  const { session, data, saveProfile, signOut } = useApp();
+  const { session, data, saveProfile, signOut, setUnit, setHeightUnit: setHeightUnitPref } = useApp();
   const params = useLocalSearchParams<{ edit?: string }>();
   const editing = params.edit === '1' && Boolean(data.profile);
   const existing = data.profile;
@@ -105,12 +109,72 @@ export default function OnboardingScreen() {
   const [age, setAge] = useState(existing ? String(existing.age) : '');
   const [gender, setGender] = useState<Gender | null>(existing?.gender ?? null);
   const [height, setHeight] = useState(existing ? String(existing.heightCm) : '');
-  const [weight, setWeight] = useState(existing ? String(existing.weightKg) : '');
+  const [weight, setWeight] = useState(
+    existing
+      ? String(
+          round(
+            (data.unit ?? 'kg') === 'lb'
+              ? kgToLb(existing.weightKg)
+              : existing.weightKg,
+            1
+          )
+        )
+      : ''
+  );
+  const [heightUnit, setHeightUnitState] = useState<HeightUnit>(
+    data.heightUnit ?? 'cm'
+  );
+  const [weightUnit, setWeightUnitState] = useState<Unit>(data.unit ?? 'kg');
+  const [heightFeet, setHeightFeet] = useState('');
+  const [heightInches, setHeightInches] = useState('');
   const [goal, setGoal] = useState<Goal | null>(existing?.goal ?? null);
   const [activity, setActivity] = useState<ActivityLevel | null>(existing?.activity ?? null);
   const [injuries, setInjuries] = useState<Injury[]>(existing?.injuries ?? []);
   const [allergies, setAllergies] = useState<Allergy[]>(existing?.allergies ?? []);
   const [diet, setDiet] = useState<DietPref>(existing?.diet ?? 'none');
+
+  // Seed the imperial height fields from the saved profile.
+  useEffect(() => {
+    if (!existing) return;
+    const { feet, inches } = cmToFeetInches(existing.heightCm);
+    setHeightFeet(String(feet));
+    setHeightInches(String(inches));
+    setWeight(
+      String(round((data.unit ?? 'kg') === 'lb' ? kgToLb(existing.weightKg) : existing.weightKg, 1))
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const setHeightUnit = (unit: HeightUnit) => {
+    haptic('light');
+    if (unit === heightUnit) return;
+    if (unit === 'ft') {
+      const cm = Number(height) || 0;
+      if (cm > 0) {
+        const { feet, inches } = cmToFeetInches(cm);
+        setHeightFeet(String(feet));
+        setHeightInches(String(inches));
+      }
+    } else {
+      const cm = feetInchesToCm(Number(heightFeet) || 0, Number(heightInches) || 0);
+      if (cm > 0) setHeight(String(round(cm, 1)));
+    }
+    setHeightUnitState(unit);
+    setHeightUnitPref(unit);
+  };
+
+  const setWeightUnit = (unit: Unit) => {
+    haptic('light');
+    if (unit === weightUnit) return;
+    const current = Number(weight) || 0;
+    if (current > 0) {
+      setWeight(
+        String(round(unit === 'lb' ? kgToLb(current) : lbToKg(current), 1))
+      );
+    }
+    setWeightUnitState(unit);
+    setUnit(unit);
+  };
 
   useEffect(
     () => () => {
@@ -135,8 +199,21 @@ export default function OnboardingScreen() {
     if (index === 1) {
       const h = Number(height);
       const w = Number(weight);
-      if (!h || h < 120 || h > 230) return 'Enter a height between 120 and 230 cm.';
-      if (!w || w < 35 || w > 250) return 'Enter a weight between 35 and 250 kg.';
+      if (heightUnit === 'cm') {
+        if (!h || h < 120 || h > 230) return 'Enter a height between 120 and 230 cm.';
+      } else {
+        const feet = Number(heightFeet);
+        const inches = Number(heightInches || 0);
+        if (!feet || feet < 3 || feet > 7) return 'Enter a height between 3 and 7 feet.';
+        if (!Number.isFinite(inches) || inches < 0 || inches >= 12) {
+          return 'Enter inches between 0 and 11.';
+        }
+      }
+      if (weightUnit === 'kg') {
+        if (!w || w < 35 || w > 250) return 'Enter a weight between 35 and 250 kg.';
+      } else if (!w || w < 77 || w > 550) {
+        return 'Enter a weight between 77 and 550 lbs.';
+      }
     }
     if (index === 2 && !goal) return 'Choose your primary goal.';
     if (index === 3 && !activity) return 'Choose how active you are in a normal week.';
@@ -171,12 +248,23 @@ export default function OnboardingScreen() {
 
   const finish = () => {
     if (!gender || !goal || !activity) return;
+    const heightCm =
+      heightUnit === 'ft'
+        ? round(
+            feetInchesToCm(Number(heightFeet) || 0, Number(heightInches) || 0),
+            1
+          )
+        : round(Number(height) || 0, 1);
+    const weightKg =
+      weightUnit === 'lb'
+        ? round(lbToKg(Number(weight) || 0), 1)
+        : round(Number(weight) || 0, 1);
     const profile: Profile = {
       name: name.trim(),
       age: Number(age),
       gender,
-      heightCm: Number(height),
-      weightKg: Number(weight),
+      heightCm,
+      weightKg,
       goal,
       activity,
       injuries,
@@ -236,7 +324,7 @@ export default function OnboardingScreen() {
                   <StepHeading
                     eyebrow={editing ? 'Edit profile' : 'Welcome'}
                     title="Let's start with you"
-                    subtitle="These basics shape your calorie target and training split."
+                    subtitle="These basics shape your calorie target and macro split."
                   />
                   <View style={styles.form}>
                     <Input
@@ -283,23 +371,84 @@ export default function OnboardingScreen() {
                     subtitle="We use these to calculate BMI, BMR, and macro targets."
                   />
                   <View style={styles.form}>
+                    <View style={styles.group}>
+                      <AppText variant="label" tone="muted">
+                        Height unit
+                      </AppText>
+                      <Segmented<HeightUnit>
+                        options={[
+                          { label: 'cm', value: 'cm' },
+                          { label: 'ft / in', value: 'ft' },
+                        ]}
+                        value={heightUnit}
+                        onChange={setHeightUnit}
+                      />
+                    </View>
+
+                    {heightUnit === 'cm' ? (
+                      <Input
+                        label="Height (cm)"
+                        value={height}
+                        onChangeText={setHeight}
+                        placeholder="178"
+                        keyboardType="decimal-pad"
+                        inputMode="decimal"
+                        maxLength={5}
+                      />
+                    ) : (
+                      <View style={styles.form}>
+                        <View style={styles.rowSplit}>
+                          <View style={styles.rowSplitItem}>
+                            <Input
+                              label="Height (ft)"
+                              value={heightFeet}
+                              onChangeText={setHeightFeet}
+                              placeholder="5"
+                              keyboardType="number-pad"
+                              inputMode="numeric"
+                              maxLength={2}
+                            />
+                          </View>
+                          <View style={styles.rowSplitItem}>
+                            <Input
+                              label="Height (in)"
+                              value={heightInches}
+                              onChangeText={setHeightInches}
+                              placeholder="10"
+                              keyboardType="number-pad"
+                              inputMode="numeric"
+                              maxLength={2}
+                            />
+                          </View>
+                        </View>
+                        <AppText variant="caption" tone="faint">
+                          Inches must be between 0 and 11.
+                        </AppText>
+                      </View>
+                    )}
+
+                    <View style={styles.group}>
+                      <AppText variant="label" tone="muted">
+                        Weight unit
+                      </AppText>
+                      <Segmented<Unit>
+                        options={[
+                          { label: 'kg', value: 'kg' },
+                          { label: 'lbs', value: 'lb' },
+                        ]}
+                        value={weightUnit}
+                        onChange={setWeightUnit}
+                      />
+                    </View>
+
                     <Input
-                      label="Height (cm)"
-                      value={height}
-                      onChangeText={setHeight}
-                      placeholder="178"
-                      keyboardType="decimal-pad"
-                      inputMode="decimal"
-                      maxLength={5}
-                    />
-                    <Input
-                      label="Weight (kg)"
+                      label={weightUnit === 'kg' ? 'Weight (kg)' : 'Weight (lbs)'}
                       value={weight}
                       onChangeText={setWeight}
-                      placeholder="76"
+                      placeholder={weightUnit === 'kg' ? '76' : '167'}
                       keyboardType="decimal-pad"
                       inputMode="decimal"
-                      maxLength={5}
+                      maxLength={6}
                     />
                     <View style={styles.tipRow}>
                       <HeartPulse color={colors.accent} size={16} />
@@ -389,7 +538,7 @@ export default function OnboardingScreen() {
                   <View style={styles.tipRow}>
                     <Sparkles color={colors.accent} size={16} />
                     <AppText variant="caption" tone="faint" style={styles.tipText}>
-                      Safety first: every generated workout skips movements that load
+                      Safety first: every workout you save skips movements that load
                       the areas you select.
                     </AppText>
                   </View>
@@ -462,7 +611,7 @@ export default function OnboardingScreen() {
             </AppText>
           ) : null}
           <Button
-            label={step === TOTAL_STEPS - 1 ? 'Generate my plan' : 'Continue'}
+            label={step === TOTAL_STEPS - 1 ? 'Save my plan' : 'Continue'}
             onPress={next}
             size="lg"
             iconRight={<ArrowRight color={colors.onAccent} size={18} />}
@@ -564,8 +713,8 @@ function GeneratingView({ name }: { name: string }) {
   const steps = [
     'Calculating BMI and energy needs',
     'Balancing protein, carbs, and fat',
-    'Building your weekly split',
-    'Filtering meals for allergies',
+    'Setting up your hydration target',
+    'Leaving your weekly plan blank for you',
   ];
   const [active, setActive] = useState(0);
 
@@ -586,11 +735,11 @@ function GeneratingView({ name }: { name: string }) {
           </AppText>
         </ProgressRing>
         <AppText variant="h1" style={styles.genTitle}>
-          Building your plan
+          Setting up your plan
         </AppText>
         <AppText variant="small" tone="muted" style={styles.genSub}>
           {name.trim() ? `A few seconds, ${name.trim().split(' ')[0]}.` : 'A few seconds.'} We are
-          tailoring every workout and meal to you.
+          calculating your targets — your weekly plan stays blank for you to build.
         </AppText>
         <View style={styles.checklist}>
           {steps.map((label, index) => {
@@ -663,6 +812,8 @@ const styles = StyleSheet.create({
   heading: { gap: spacing.xs },
   subtitle: { lineHeight: 21, marginTop: spacing.xxs },
   form: { gap: spacing.lg },
+  rowSplit: { flexDirection: 'row', gap: spacing.md },
+  rowSplitItem: { flex: 1 },
   group: { gap: spacing.md },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
@@ -679,7 +830,7 @@ const styles = StyleSheet.create({
     minHeight: 64,
   },
   optionSelected: {
-    borderColor: 'rgba(201,245,63,0.5)',
+    borderColor: 'rgba(255,107,0,0.5)',
     backgroundColor: colors.accentSoft,
   },
   optionIcon: {
@@ -721,7 +872,7 @@ const styles = StyleSheet.create({
     minHeight: 48,
   },
   noneRowActive: {
-    borderColor: 'rgba(201,245,63,0.4)',
+    borderColor: 'rgba(255,107,0,0.4)',
     backgroundColor: colors.accentSoft,
   },
   tipRow: {

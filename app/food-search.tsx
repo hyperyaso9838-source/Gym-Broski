@@ -620,7 +620,7 @@ const styles = StyleSheet.create({
   manualCard: {
     backgroundColor: colors.card,
     borderWidth: 1,
-    borderColor: 'rgba(201,245,63,0.28)',
+    borderColor: 'rgba(255,107,0,0.28)',
     borderRadius: radius.lg,
     padding: spacing.lg,
     gap: spacing.lg,

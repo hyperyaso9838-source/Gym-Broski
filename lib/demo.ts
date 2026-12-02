@@ -50,6 +50,7 @@ function makeSession(
 
 export function createDemoData(): UserData {
   const today = dateKey();
+  // The demo mirrors a real account: no auto-generated split or sample meals.
   const plan = buildPlan(DEMO_PROFILE);
 
   const foodLogs = [
@@ -219,6 +220,7 @@ export function createDemoData(): UserData {
     sessions: [pushSession, pullSession],
     water: 5,
     unit: 'kg',
+    heightUnit: 'cm',
     activeSession: null,
     favoriteFoods,
     favoriteItems,

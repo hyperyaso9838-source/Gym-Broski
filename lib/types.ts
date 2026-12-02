@@ -31,6 +31,7 @@ export type DietPref =
   | 'halal';
 export type MealType = 'Breakfast' | 'Lunch' | 'Dinner' | 'Snacks';
 export type Unit = 'kg' | 'lb';
+export type HeightUnit = 'cm' | 'ft';
 export type Muscle =
   | 'Chest'
   | 'Back'
@@ -202,6 +203,7 @@ export interface UserData {
   sessions: WorkoutSession[];
   water: number;
   unit: Unit;
+  heightUnit: HeightUnit;
   activeSession: WorkoutSession | null;
   favoriteFoods: string[];
   favoriteItems: FoodItem[];

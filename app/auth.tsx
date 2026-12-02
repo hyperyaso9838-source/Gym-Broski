@@ -9,7 +9,8 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
-import { Activity, Eye, EyeOff, Sparkles } from 'lucide-react-native';
+import { Eye, EyeOff, Sparkles } from 'lucide-react-native';
+import { ForgeLogo } from '@/components/ForgeLogo';
 import { useApp } from '@/lib/store';
 import { colors, font, layout, radius, spacing } from '@/lib/theme';
 import { AppText } from '@/components/AppText';
@@ -85,11 +86,9 @@ export default function AuthScreen() {
         >
           <View style={styles.inner}>
             <View style={styles.brandRow}>
-              <View style={styles.logo}>
-                <Activity color={colors.onAccent} size={20} strokeWidth={2.6} />
-              </View>
+              <ForgeLogo size={38} />
               <AppText variant="h3" style={styles.brand}>
-                Forge
+                FORGE
               </AppText>
             </View>
 
