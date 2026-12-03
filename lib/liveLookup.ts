@@ -4,19 +4,29 @@ import { loadJSON, saveJSON } from './storage';
 /**
  * Live internet lookups for foods and exercises.
  *
- * Every endpoint used here is free and requires no API key:
- *  - Pollinations AI text endpoint (JSON mode)
- *  - Wikipedia opensearch + REST summary
- *  - DuckDuckGo Instant Answer API
+ * Food and exercise generation goes through Google's Gemini API (JSON mode),
+ * with Wikipedia, DuckDuckGo and TheMealDB kept as free, keyless fallbacks.
  *
- * Nothing here ever throws: on timeout, offline or rate limit we simply return
- * an empty list and the UI falls back to the bundled local databases.
+ * Nothing here ever throws: on timeout, offline, rate limit or a bad key we
+ * simply return an empty list and the UI falls back to the bundled local
+ * databases.
  */
+
+const GEMINI_API_KEY = 'AQ.Ab8RN6KJ0jOsSl41scl-npZraK_Z5SREipMgb5n632QofNrtWw';
+
+const GEMINI_MODEL = process.env.EXPO_PUBLIC_GEMINI_MODEL || 'gemini-2.0-flash';
+const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+
+/** The key can be overridden at build time without touching this file. */
+function geminiKey(): string {
+  return process.env.EXPO_PUBLIC_GEMINI_API_KEY || GEMINI_API_KEY;
+}
 
 const TIMEOUT_MS = 6000;
 /** The generative lookup needs a little longer than the plain API lookups. */
 const AI_TIMEOUT_MS = 10_000;
 const MAX_RESULTS = 5;
+
 
 export type LiveSource = 'ai' | 'wikipedia' | 'duckduckgo' | 'mealdb' | 'local';
 
@@ -166,122 +176,77 @@ function str(value: unknown): string {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Pollinations AI                                                             */
+/* Google Gemini                                                               */
 /* -------------------------------------------------------------------------- */
 
-const POLLINATIONS_URL = 'https://text.pollinations.ai';
-
 /**
- * The free Pollinations tier allows roughly one reply per 45 seconds per IP.
- * When we hit that ceiling we stop calling it for a short while and rely on
- * the Wikipedia / DuckDuckGo fallbacks instead of burning mobile data.
+ * Gemini rate limits and transient upstream errors are handled with a short
+ * cooldown so a busy search box does not hammer the API on every keystroke.
  */
 let aiCooldownUntil = 0;
-const AI_COOLDOWN_MS = 50_000;
+const AI_COOLDOWN_MS = 30_000;
 
 function aiIsCoolingDown(): boolean {
   return Date.now() < aiCooldownUntil;
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+/** Pulls the model's text out of a Gemini `generateContent` response. */
+function extractGeminiText(payload: unknown): string {
+  const record = asRecord(payload);
+  const candidates = record?.candidates;
+  if (!Array.isArray(candidates)) return '';
+
+  const parts = asRecord(asRecord(candidates[0])?.content)?.parts;
+  if (!Array.isArray(parts)) return '';
+
+  return parts
+    .map((part) => str(asRecord(part)?.text))
+    .filter(Boolean)
+    .join('\n');
 }
 
 /**
- * Parses the model reply. The endpoint either returns the raw JSON payload or
- * a chat-completion envelope whose `choices[0].message.content` holds it.
- */
-function parseModelReply(text: string): unknown | null {
-  const payload = extractJson(text);
-  if (!payload) return null;
-
-  const envelope = asRecord(payload);
-  if (envelope) {
-    const choices = envelope.choices;
-    if (Array.isArray(choices)) {
-      const message = asRecord(asRecord(choices[0])?.message);
-      const content = str(message?.content);
-      if (content) return extractJson(content);
-    }
-  }
-  return payload;
-}
-
-/**
- * Asks the free Pollinations text endpoint for a strict JSON object.
+ * Sends a prompt to the Gemini API in JSON mode and returns the parsed reply.
  *
- * The endpoint honours `json=true`, but the model only complies when the
- * prompt includes a concrete example shape — so every prompt here does.
- * Never throws: returns null on timeout, offline or rate limit.
+ * The endpoint always answers with a `candidates[0].content.parts[].text`
+ * envelope, so the JSON payload has to be unwrapped before parsing. Never
+ * throws: returns null on timeout, offline, rate limit or an invalid key.
  */
-async function pollinationsJson(prompt: string): Promise<unknown | null> {
+async function geminiJson(prompt: string): Promise<unknown | null> {
   if (aiIsCoolingDown()) return null;
 
-  // The chat-completions endpoint is used first: the GET variant answers 404
-  // once the encoded prompt grows past roughly 500 characters.
-  const payload = await pollinationsPost(prompt);
-  if (payload) return payload;
-  if (aiIsCoolingDown()) return null;
-
-  const encoded = encodeURIComponent(prompt);
-  const url = `${POLLINATIONS_URL}/${encoded}?model=openai&json=true&temperature=0.2&seed=${Math.floor(
-    Math.random() * 90000
-  ) + 1000}`;
-
-  // NOTE: no `Accept: application/json` header here — the endpoint answers
-  // 404 when that header is sent, even though it still returns plain JSON.
-  const response = await fetchWithTimeout(url, {}, TIMEOUT_MS).catch(() => null);
-
-  if (response && response.status === 402) {
-    // Free tier quota reached for this IP.
-    aiCooldownUntil = Date.now() + AI_COOLDOWN_MS;
-    return null;
-  }
-
-  if (response && response.status === 503) {
-    // Transient upstream hiccup — one short retry is worth the data.
-    await sleep(1200);
-    const retry = await fetchWithTimeout(url, {}, TIMEOUT_MS).catch(() => null);
-    if (retry && retry.ok) {
-      const retryText = await retry.text().catch(() => '');
-      const retryPayload = retryText ? parseModelReply(retryText) : null;
-      if (retryPayload) return retryPayload;
-    }
-    return null;
-  }
-
-  if (!response || !response.ok) return null;
-
-  const text = await response.text().catch(() => '');
-  if (!text) return null;
-
-  return parseModelReply(text);
-}
-
-/** Chat-completions POST variant — no URL length limit. */
-async function pollinationsPost(prompt: string): Promise<unknown | null> {
   const response = await fetchWithTimeout(
-    `${POLLINATIONS_URL}/openai`,
+    GEMINI_URL,
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': geminiKey(),
+      },
       body: JSON.stringify({
-        model: 'openai',
-        messages: [{ role: 'user', content: prompt }],
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: {
+          responseMimeType: 'application/json',
+          temperature: 0.2,
+          maxOutputTokens: 2048,
+        },
       }),
     },
     AI_TIMEOUT_MS
   ).catch(() => null);
 
-  if (response && response.status === 402) {
+  if (!response) return null;
+  if (response.status === 429 || response.status === 503) {
     aiCooldownUntil = Date.now() + AI_COOLDOWN_MS;
     return null;
   }
-  if (!response || !response.ok) return null;
+  if (!response.ok) return null;
 
-  const text = await response.text().catch(() => '');
+  const payload = await response.json().catch(() => null);
+  const text = extractGeminiText(payload);
   if (!text) return null;
-  return parseModelReply(text);
+
+  return extractJson(text);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -705,12 +670,12 @@ function dedupeFoods(items: LiveFood[]): LiveFood[] {
 }
 
 const FOOD_PROMPT = (query: string) =>
-  `Reply with ONLY a json object, no other text. Use exactly this shape:
-{"dishes":[{"name":"Paneer Tikka","servingSize":"1 plate (200 g)","calories":330,"protein":20,"carbs":12,"fat":22,"description":"Marinated paneer and vegetables grilled in a tandoor."}]}
-Now fill it in with the top 5 real dishes matching the search "${query}". Correct any spelling mistake in the search (for example "panner tika" means "Paneer Tikka"). Mix Indian and global cuisines. For each dish give a realistic per-serving servingSize, calories, and protein, carbs and fat in grams, plus one short sentence describing the dish.`;
+  `Reply with ONLY a json array, no other text. Use exactly this shape:
+[{"name":"Paneer Tikka","servingSize":"1 plate (200 g)","calories":330,"protein":20,"carbs":12,"fat":22,"description":"Marinated paneer and vegetables grilled in a tandoor."}]
+Return the top 5 real dishes matching the search "${query}". Correct any spelling mistake in the search (for example "panner tika" means "Paneer Tikka", "urad daal" means "Urad Dal", "masala dosa" stays "Masala Dosa"). Mix Indian and global cuisines. For each dish give a realistic per-standard-serving servingSize such as "1 bowl (150 g)" or "100 g", calories, and protein, carbs and fat in grams per that serving, plus one short sentence describing the dish. Use numbers only for calories, protein, carbs and fat.`;
 
 async function aiFoods(query: string): Promise<LiveFood[]> {
-  const payload = await pollinationsJson(FOOD_PROMPT(query));
+  const payload = await geminiJson(FOOD_PROMPT(query));
   const rows = pickArray(payload, ['dishes', 'foods', 'results', 'items', 'data']);
   return rows
     .map((row, index): LiveFood | null => {
@@ -719,15 +684,21 @@ async function aiFoods(query: string): Promise<LiveFood[]> {
       const name = str(record.name ?? record.title ?? record.dish);
       if (!name) return null;
       const calories = num(record.calories ?? record.kcal ?? record.energy);
-      const protein = num(record.protein ?? record.proteinGrams);
-      const carbs = num(record.carbs ?? record.carbohydrates ?? record.carbsGrams);
-      const fat = num(record.fat ?? record.fatGrams);
+      const protein = num(record.protein ?? record.proteinGrams ?? record.protein_grams);
+      const carbs = num(
+        record.carbs ?? record.carbohydrates ?? record.carbsGrams ?? record.carbs_grams
+      );
+      const fat = num(record.fat ?? record.fatGrams ?? record.fat_grams);
       return {
         id: `live-food-${normalizeTitle(name).replace(/\s+/g, '-')}-${index}`,
         name,
         servingSize:
-          str(record.servingSize ?? record.serving ?? record.servingSizeDescription) ||
-          '1 serving',
+          str(
+            record.servingSize ??
+              record.serving_size ??
+              record.serving ??
+              record.servingSizeDescription
+          ) || '1 serving',
         calories: Math.round(calories),
         protein: Math.round(protein * 10) / 10,
         carbs: Math.round(carbs * 10) / 10,
@@ -895,12 +866,12 @@ export async function lookupExercisesCached(query: string): Promise<LiveExercise
 /* -------------------------------------------------------------------------- */
 
 const EXERCISE_PROMPT = (query: string) =>
-  `Reply with ONLY a json object, no other text. Use exactly this shape:
-{"exercises":[{"name":"Incline Dumbbell Press","primaryGroup":"Chest","equipment":"Dumbbell","form":"Set the bench at 30 degrees, lower the dumbbells to chest height, then press up and slightly together."}]}
-Now fill it in with the top 5 real gym exercises matching the search "${query}". Correct any spelling mistake (for example "incline dumbell press" means "Incline Dumbbell Press", "pec deck" means "Pec Deck Fly"). For each exercise set primaryGroup to exactly one of Chest, Back, Shoulders, Biceps, Triceps, Legs, Core. Set equipment to one of Barbell, Dumbbell, Cable, Machine, Kettlebell, Band, Bodyweight. Write form as one short sentence describing setup, key cue and range of motion.`;
+  `Reply with ONLY a json array, no other text. Use exactly this shape:
+[{"name":"Incline Dumbbell Press","muscleGroup":"Chest","equipment":"Dumbbell","form":"Set the bench at 30 degrees, lower the dumbbells to chest height, then press up and slightly together."}]
+Return the top 5 real gym exercises matching the search "${query}". Correct any spelling mistake (for example "incline dumbell press" means "Incline Dumbbell Press", "pec deck" means "Pec Deck Fly"). Set muscleGroup to exactly one of Chest, Back, Shoulders, Biceps, Triceps, Legs, Core. Set equipment to one of Barbell, Dumbbell, Cable, Machine, Kettlebell, Band, Bodyweight. Write form as one short sentence describing setup, key cue and range of motion.`;
 
 async function aiExercises(query: string): Promise<LiveExercise[]> {
-  const payload = await pollinationsJson(EXERCISE_PROMPT(query));
+  const payload = await geminiJson(EXERCISE_PROMPT(query));
   const rows = pickArray(payload, ['exercises', 'results', 'items', 'data']);
   return rows
     .map((row, index): LiveExercise | null => {
@@ -909,9 +880,17 @@ async function aiExercises(query: string): Promise<LiveExercise[]> {
       const name = str(record.name ?? record.title ?? record.exercise);
       if (!name) return null;
       const group = normalizePrimaryGroup(
-        str(record.primaryGroup ?? record.muscle ?? record.muscleGroup ?? record.group)
+        str(
+          record.primaryGroup ??
+            record.muscleGroup ??
+            record.muscle_group ??
+            record.muscle ??
+            record.group
+        )
       );
-      const form = str(record.form ?? record.formSummary ?? record.description ?? '');
+      const form = str(
+        record.form ?? record.formSummary ?? record.form_tip ?? record.tip ?? record.description ?? ''
+      );
       const equipment =
         str(record.equipment ?? record.equipmentUsed) || equipmentFromText(name, form);
       return {

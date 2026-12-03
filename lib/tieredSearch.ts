@@ -7,7 +7,7 @@
  * Tier 2 — Shared cloud: the Supabase `shared_dishes` / `shared_exercises`
  *          tables, so a dish or exercise discovered by one user is instantly
  *          available to everyone else.
- * Tier 3 — Live internet: the Pollinations AI lookup with the Wikipedia and
+ * Tier 3 — Live internet: the Google Gemini AI lookup with the Wikipedia and
  *          TheMealDB fallbacks. Only kicked in when tiers 1 and 2 together
  *          return fewer than three matches, so a popular dish never costs
  *          mobile data.
