@@ -324,8 +324,9 @@ export function buildPlan(profile: Profile, options: BuildPlanOptions = {}): Pla
   const tdee = calcTdee(profile);
   const calorieTarget = Math.round(calorieTargetFor(profile, tdee) / 10) * 10;
 
+  // Realistic intermediate range (1.4–1.8 g/kg) so protein stays achievable.
   const proteinPerKg =
-    profile.goal === 'fat_loss' ? 2.2 : profile.goal === 'muscle_gain' ? 2.0 : 1.8;
+    profile.goal === 'fat_loss' ? 1.8 : profile.goal === 'muscle_gain' ? 1.8 : 1.4;
   const protein = Math.round(profile.weightKg * proteinPerKg);
   const fat = Math.round((calorieTarget * 0.27) / 9);
   const carbs = Math.max(

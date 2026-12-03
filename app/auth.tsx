@@ -10,7 +10,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import { Eye, EyeOff, Sparkles } from 'lucide-react-native';
-import { ForgeLogo } from '@/components/ForgeLogo';
+import { BroskiLogo } from '@/components/BroskiLogo';
 import { useApp } from '@/lib/store';
 import { colors, font, layout, radius, spacing } from '@/lib/theme';
 import { AppText } from '@/components/AppText';
@@ -86,9 +86,9 @@ export default function AuthScreen() {
         >
           <View style={styles.inner}>
             <View style={styles.brandRow}>
-              <ForgeLogo size={38} />
+              <BroskiLogo size={38} />
               <AppText variant="h3" style={styles.brand}>
-                FORGE
+                GYM BROSKI
               </AppText>
             </View>
 

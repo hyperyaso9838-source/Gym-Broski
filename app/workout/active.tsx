@@ -310,7 +310,7 @@ export default function ActiveWorkoutScreen() {
             No active session
           </AppText>
           <AppText variant="small" tone="muted" style={styles.emptyText}>
-            Start a workout from the Workouts or My Plan tab and your sets will save
+            Start a workout from the Workouts or Me tab and your sets will save
             here instantly.
           </AppText>
           <Button label="Back to workouts" onPress={() => router.back()} />

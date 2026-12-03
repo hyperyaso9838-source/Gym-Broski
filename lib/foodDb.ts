@@ -320,7 +320,7 @@ export function preparationAdjustment(note: string): PreparationAdjustment {
 /**
  * Reasonable per-serving macro profiles for common dish families. Used as a
  * last-resort estimate when a live result carries a description but no
- * nutrition numbers (for example a Wikipedia-only hit).
+ * nutrition numbers (for example a crowd entry without macros).
  */
 const CATEGORY_PROFILES: {
   keywords: string[];

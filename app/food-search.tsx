@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -133,7 +134,7 @@ export default function FoodSearchScreen() {
     live: 0,
   });
   const [liveLoading, setLiveLoading] = useState(false);
-  const [liveOffline, setLiveOffline] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
   const [manualOpen, setManualOpen] = useState(false);
   const [manualError, setManualError] = useState('');
   const [mName, setMName] = useState('');
@@ -168,26 +169,26 @@ export default function FoodSearchScreen() {
   const adjustment = useMemo(() => preparationAdjustment(prepNote), [prepNote]);
 
   /**
-   * Searches the two crowd-sourced tiers — the local device store and the
-   * shared Supabase cloud — and only falls through to the live internet
-   * lookup when those come up short. Never surfaces an error: offline simply
-   * means fewer rows.
+   * Searches the local device store and shared Supabase cloud, plus a direct
+   * Google Gemini AI search. A Gemini failure is surfaced verbatim.
    */
   const runTieredSearch = useCallback(async (term: string) => {
     const id = requestId.current + 1;
     requestId.current = id;
     setLiveLoading(true);
-    setLiveOffline(false);
+    setSearchError(null);
     try {
       const found = await searchFoodsTiered(term);
       if (requestId.current !== id) return;
       setTiered(found.results);
       setTierCounts(found.counts);
-      setLiveOffline(found.results.length === 0);
-    } catch {
+      setSearchError(found.error ?? null);
+    } catch (error) {
       if (requestId.current !== id) return;
       setTiered([]);
-      setLiveOffline(true);
+      setSearchError(
+        error instanceof Error ? error.message : 'Google AI search failed.'
+      );
     } finally {
       if (requestId.current === id) setLiveLoading(false);
     }
@@ -199,7 +200,7 @@ export default function FoodSearchScreen() {
       requestId.current += 1;
       setTiered([]);
       setLiveLoading(false);
-      setLiveOffline(false);
+      setSearchError(null);
       return;
     }
     const timer = setTimeout(() => {
@@ -215,9 +216,9 @@ export default function FoodSearchScreen() {
 
   /**
    * The crowd-sourced rows are merged into the same shape as local foods so
-   * they can be logged with one tap. Rows that carry no macros (a Wikipedia
-   * summary, a community entry without numbers) get realistic per-serving
-   * values from the shared estimator.
+   * they can be logged with one tap. Rows that carry no macros (a community
+   * entry without numbers) get realistic per-serving values from the shared
+   * estimator.
    */
   const tieredItems = useMemo<FoodItem[]>(() => {
     return tiered
@@ -464,7 +465,7 @@ export default function FoodSearchScreen() {
           <View style={styles.headerText}>
             <AppText variant="h2">Log food</AppText>
             <AppText variant="caption" tone="faint">
-              Live web lookup for any dish, anywhere
+              Google AI search for any dish, anywhere
             </AppText>
           </View>
           <Pressable
@@ -905,7 +906,7 @@ export default function FoodSearchScreen() {
                   <AppText variant="h3">Shared by the community</AppText>
                 </View>
                 <AppText variant="caption" tone="faint">
-                  {liveLoading ? 'Searching…' : `${tierCounts.shared} in the cloud`}
+                  {liveLoading ? 'Searching with Google AI…' : `${tierCounts.shared} in the cloud`}
                 </AppText>
               </View>
 
@@ -960,12 +961,21 @@ export default function FoodSearchScreen() {
               <View style={styles.sectionHeader}>
                 <View style={styles.globalTitle}>
                   <Globe2 size={15} color={colors.info} />
-                  <AppText variant="h3">Live web results</AppText>
+                  <AppText variant="h3">Google AI results</AppText>
                 </View>
                 <AppText variant="caption" tone="faint">
-                  {liveLoading ? 'Searching…' : `${webItems.length} found`}
+                  {liveLoading ? 'Searching with Google AI…' : `${webItems.length} found`}
                 </AppText>
               </View>
+
+              {liveLoading ? (
+                <View style={styles.aiLoadingRow}>
+                  <ActivityIndicator size="small" color={colors.accent} />
+                  <AppText variant="caption" tone="muted">
+                    Searching with Google AI…
+                  </AppText>
+                </View>
+              ) : null}
 
               {liveLoading ? (
                 <View style={styles.resultList}>
@@ -996,17 +1006,15 @@ export default function FoodSearchScreen() {
                 </View>
               ) : null}
 
-              {!liveLoading && liveOffline ? (
+              {!liveLoading && searchError ? (
                 <View style={styles.offlineNote}>
-                  <AlertCircle size={16} color={colors.textMuted} />
+                  <AlertCircle size={16} color={colors.danger} />
                   <View style={styles.offlineText}>
-                    <AppText variant="small" tone="muted">
-                      Working offline — showing saved dishes
+                    <AppText variant="small" tone="danger">
+                      Google AI search failed
                     </AppText>
                     <AppText variant="caption" tone="faint" style={styles.offlineBody}>
-                      Your device already knows 150+ global and Indian dishes, plus
-                      everything the community has shared. Log a custom dish below
-                      to keep going.
+                      {searchError}
                     </AppText>
                   </View>
                 </View>
@@ -1040,10 +1048,10 @@ export default function FoodSearchScreen() {
           ) : null}
 
           <AppText variant="caption" tone="faint" style={styles.footnote}>
-            Results come from your device, the shared community database and a live
-            web lookup (AI, Wikipedia and TheMealDB). Anything you log is saved on
-            your device and shared with the community. Values are per serving and
-            may vary by recipe.
+            Results come from your device, the shared community database, and a
+            live Google AI search. Anything you log is saved on your device and
+            shared with the community. Values are per serving and may vary by
+            recipe.
           </AppText>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -1413,6 +1421,17 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.border,
     padding: spacing.lg,
+  },
+  aiLoadingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingVertical: spacing.md,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.md,
+    backgroundColor: colors.card,
+    borderWidth: 1,
+    borderColor: colors.border,
   },
   offlineNote: {
     flexDirection: 'row',

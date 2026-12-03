@@ -54,7 +54,7 @@ export function UpdatePopup({ update, onDismiss }: Props) {
             Update available
           </AppText>
           <AppText variant="small" tone="muted" style={styles.subtitle}>
-            A newer version of Forge is ready to install.
+            A newer version of Gym Broski is ready to install.
           </AppText>
 
           <ScrollView style={styles.notes} contentContainerStyle={styles.notesInner}>

@@ -2,33 +2,28 @@ import { Muscle } from './types';
 import { loadJSON, saveJSON } from './storage';
 
 /**
- * Live internet lookups for foods and exercises.
+ * Live food and exercise lookup backed by Google's Gemini API.
  *
- * Food and exercise generation goes through Google's Gemini API (JSON mode),
- * with Wikipedia, DuckDuckGo and TheMealDB kept as free, keyless fallbacks.
- *
- * Nothing here ever throws: on timeout, offline, rate limit or a bad key we
- * simply return an empty list and the UI falls back to the bundled local
- * databases.
+ * There are no offline/alternative data sources here on purpose: a search goes
+ * straight to Gemini and the UI shows a clear "Searching with Google AI…"
+ * state while it waits. If the request fails the real error message is thrown
+ * so the screen can show it, rather than a vague "working offline" notice.
  */
 
+/**
+ * The key is embedded directly in the bundle rather than read from
+ * `process.env`, because `EXPO_PUBLIC_*` variables are stripped from
+ * standalone APK exports and the lookup would silently break.
+ */
 const GEMINI_API_KEY = 'AQ.Ab8RN6KJ0jOsSl41scl-npZraK_Z5SREipMgb5n632QofNrtWw';
 
-const GEMINI_MODEL = process.env.EXPO_PUBLIC_GEMINI_MODEL || 'gemini-2.0-flash';
+const GEMINI_MODEL = 'gemini-2.0-flash';
 const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
 
-/** The key can be overridden at build time without touching this file. */
-function geminiKey(): string {
-  return process.env.EXPO_PUBLIC_GEMINI_API_KEY || GEMINI_API_KEY;
-}
-
-const TIMEOUT_MS = 6000;
-/** The generative lookup needs a little longer than the plain API lookups. */
-const AI_TIMEOUT_MS = 10_000;
+const AI_TIMEOUT_MS = 20_000;
 const MAX_RESULTS = 5;
 
-
-export type LiveSource = 'ai' | 'wikipedia' | 'duckduckgo' | 'mealdb' | 'local';
+export type LiveSource = 'ai' | 'local';
 
 export interface LiveFood {
   id: string;
@@ -56,6 +51,14 @@ export interface LiveExercise {
   source: LiveSource;
 }
 
+/** A lookup failure with a human-readable message for the UI. */
+export class LiveLookupError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'LiveLookupError';
+  }
+}
+
 /* -------------------------------------------------------------------------- */
 /* HTTP helpers                                                               */
 /* -------------------------------------------------------------------------- */
@@ -63,7 +66,7 @@ export interface LiveExercise {
 async function fetchWithTimeout(
   url: string,
   init: RequestInit,
-  timeoutMs = TIMEOUT_MS
+  timeoutMs = AI_TIMEOUT_MS
 ): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -74,64 +77,55 @@ async function fetchWithTimeout(
   }
 }
 
-async function fetchText(url: string, init: RequestInit, timeoutMs = TIMEOUT_MS) {
-  try {
-    const response = await fetchWithTimeout(url, init, timeoutMs);
-    if (!response.ok) return '';
-    return await response.text();
-  } catch {
-    return '';
-  }
-}
-
-async function fetchJson<T>(
-  url: string,
-  init: RequestInit,
-  timeoutMs = TIMEOUT_MS
-): Promise<T | null> {
-  const text = await fetchText(url, init, timeoutMs);
-  if (!text) return null;
-  try {
-    return JSON.parse(text) as T;
-  } catch {
-    return null;
-  }
-}
-
 /* -------------------------------------------------------------------------- */
-/* Robust JSON extraction (models like to wrap payloads in fences or prose)    */
+/* JSON helpers                                                               */
 /* -------------------------------------------------------------------------- */
 
 function stripFences(text: string): string {
-  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenced?.[1]) return fenced[1].trim();
-  return text.trim();
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('```')) return trimmed;
+  return trimmed
+    .replace(/^```[a-zA-Z]*\s*/, '')
+    .replace(/```\s*$/, '')
+    .trim();
 }
 
 function extractJson(text: string): unknown {
-  const cleaned = stripFences(text);
-  if (!cleaned) return null;
-  const attempts: string[] = [cleaned];
-
-  const firstObject = cleaned.indexOf('{');
-  const lastObject = cleaned.lastIndexOf('}');
-  if (firstObject >= 0 && lastObject > firstObject) {
-    attempts.push(cleaned.slice(firstObject, lastObject + 1));
-  }
-  const firstArray = cleaned.indexOf('[');
-  const lastArray = cleaned.lastIndexOf(']');
-  if (firstArray >= 0 && lastArray > firstArray) {
-    attempts.push(cleaned.slice(firstArray, lastArray + 1));
-  }
-
-  for (const attempt of attempts) {
-    try {
-      return JSON.parse(attempt);
-    } catch {
-      // keep trying
+  const clean = stripFences(text);
+  try {
+    return JSON.parse(clean);
+  } catch {
+    // Fall back to the first balanced JSON array/object inside the reply.
+    const start = clean.search(/[[{]/);
+    if (start < 0) return null;
+    const opener = clean[start];
+    const closer = opener === '[' ? ']' : '}';
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = start; i < clean.length; i += 1) {
+      const ch = clean[i];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') inString = true;
+      else if (ch === opener) depth += 1;
+      else if (ch === closer) {
+        depth -= 1;
+        if (depth === 0) {
+          try {
+            return JSON.parse(clean.slice(start, i + 1));
+          } catch {
+            return null;
+          }
+        }
+      }
     }
+    return null;
   }
-  return null;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -148,47 +142,34 @@ function pickArray(payload: unknown, keys: string[]): unknown[] {
     const value = record[key];
     if (Array.isArray(value)) return value;
   }
-  // Some models nest one level deeper.
-  for (const value of Object.values(record)) {
-    const nested = asRecord(value);
-    if (!nested) continue;
-    for (const key of keys) {
-      const inner = nested[key];
-      if (Array.isArray(inner)) return inner;
-    }
-  }
   return [];
 }
 
 function num(value: unknown, fallback = 0): number {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (typeof value === 'string') {
-    const parsed = parseFloat(value.replace(/[^\d.-]/g, ''));
+    const parsed = Number(value.replace(/[^0-9.-]/g, ''));
     if (Number.isFinite(parsed)) return parsed;
   }
   return fallback;
 }
 
 function str(value: unknown): string {
-  if (typeof value === 'string') return value.trim();
-  if (typeof value === 'number') return String(value);
-  return '';
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+/** Lower-cases and trims a title so duplicates collapse onto one key. */
+export function normalizeTitle(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 /* -------------------------------------------------------------------------- */
 /* Google Gemini                                                               */
 /* -------------------------------------------------------------------------- */
-
-/**
- * Gemini rate limits and transient upstream errors are handled with a short
- * cooldown so a busy search box does not hammer the API on every keystroke.
- */
-let aiCooldownUntil = 0;
-const AI_COOLDOWN_MS = 30_000;
-
-function aiIsCoolingDown(): boolean {
-  return Date.now() < aiCooldownUntil;
-}
 
 /** Pulls the model's text out of a Gemini `generateContent` response. */
 function extractGeminiText(payload: unknown): string {
@@ -205,23 +186,43 @@ function extractGeminiText(payload: unknown): string {
     .join('\n');
 }
 
-/**
- * Sends a prompt to the Gemini API in JSON mode and returns the parsed reply.
- *
- * The endpoint always answers with a `candidates[0].content.parts[].text`
- * envelope, so the JSON payload has to be unwrapped before parsing. Never
- * throws: returns null on timeout, offline, rate limit or an invalid key.
- */
-async function geminiJson(prompt: string): Promise<unknown | null> {
-  if (aiIsCoolingDown()) return null;
+/** Turns a non-OK Gemini response into a readable message. */
+async function geminiErrorMessage(response: Response): Promise<string> {
+  const body = await response.text().catch(() => '');
+  let detail = body;
+  const parsed = (() => {
+    try {
+      return JSON.parse(body);
+    } catch {
+      return null;
+    }
+  })();
+  const message = str(asRecord(asRecord(parsed)?.error)?.message);
+  if (message) detail = message;
 
-  const response = await fetchWithTimeout(
-    GEMINI_URL,
-    {
+  if (response.status === 401 || response.status === 403) {
+    return `Google AI rejected the API key (${response.status}). ${detail}`.trim();
+  }
+  if (response.status === 429) {
+    return `Google AI rate limit reached (429). ${detail}`.trim();
+  }
+  return `Google AI request failed (${response.status}). ${detail}`.trim();
+}
+
+/**
+ * Sends a prompt to Gemini in JSON mode and returns the parsed reply.
+ *
+ * Throws a {@link LiveLookupError} with the exact failure reason on timeout,
+ * network error, invalid key or a malformed reply, so the UI can display it.
+ */
+async function geminiJson(prompt: string): Promise<unknown> {
+  let response: Response;
+  try {
+    response = await fetchWithTimeout(GEMINI_URL, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-goog-api-key': geminiKey(),
+        'x-goog-api-key': GEMINI_API_KEY,
       },
       body: JSON.stringify({
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
@@ -231,312 +232,37 @@ async function geminiJson(prompt: string): Promise<unknown | null> {
           maxOutputTokens: 2048,
         },
       }),
-    },
-    AI_TIMEOUT_MS
-  ).catch(() => null);
-
-  if (!response) return null;
-  if (response.status === 429 || response.status === 503) {
-    aiCooldownUntil = Date.now() + AI_COOLDOWN_MS;
-    return null;
+    });
+  } catch (error) {
+    const aborted = error instanceof Error && error.name === 'AbortError';
+    throw new LiveLookupError(
+      aborted
+        ? 'Google AI timed out. Check your connection and try again.'
+        : `Could not reach Google AI. ${
+            error instanceof Error ? error.message : 'Network error'
+          }`
+    );
   }
-  if (!response.ok) return null;
+
+  if (!response.ok) {
+    throw new LiveLookupError(await geminiErrorMessage(response));
+  }
 
   const payload = await response.json().catch(() => null);
   const text = extractGeminiText(payload);
-  if (!text) return null;
+  if (!text) {
+    throw new LiveLookupError('Google AI returned an empty response.');
+  }
 
-  return extractJson(text);
+  const parsed = extractJson(text);
+  if (parsed == null) {
+    throw new LiveLookupError('Google AI returned a response that could not be parsed.');
+  }
+  return parsed;
 }
 
 /* -------------------------------------------------------------------------- */
-/* Wikipedia + DuckDuckGo                                                      */
-/* -------------------------------------------------------------------------- */
-
-function stripHtml(value: string): string {
-  return value.replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
-}
-
-/** Levenshtein distance, capped for performance. */
-function editDistance(a: string, b: string): number {
-  if (a === b) return 0;
-  if (!a.length) return b.length;
-  if (!b.length) return a.length;
-  let previous = Array.from({ length: b.length + 1 }, (_, i) => i);
-  for (let i = 1; i <= a.length; i += 1) {
-    const current = [i];
-    for (let j = 1; j <= b.length; j += 1) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      current[j] = Math.min(current[j - 1] + 1, previous[j] + 1, previous[j - 1] + cost);
-    }
-    previous = current;
-  }
-  return previous[b.length];
-}
-
-/** Normalizes a dish or exercise title for comparison. */
-export function normalizeTitle(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-/**
- * How closely a candidate title matches the user's (possibly misspelled)
- * query. 0 = unrelated, 100 = exact.
- */
-export function titleMatchScore(query: string, candidate: string): number {
-  const q = normalizeTitle(query);
-  const c = normalizeTitle(candidate);
-  if (!q || !c) return 0;
-  if (q === c) return 100;
-  if (c.startsWith(q) || q.startsWith(c)) return 80;
-
-  const qTokens = q.split(' ');
-  const cTokens = c.split(' ');
-  let tokenHits = 0;
-  for (const token of qTokens) {
-    if (cTokens.includes(token)) {
-      tokenHits += 1;
-      continue;
-    }
-    for (const other of cTokens) {
-      const tolerance = token.length <= 4 ? 1 : 2;
-      if (Math.abs(token.length - other.length) <= tolerance && editDistance(token, other) <= tolerance) {
-        tokenHits += 1;
-        break;
-      }
-    }
-  }
-  if (tokenHits === qTokens.length) return 70;
-
-  const distance = editDistance(q, c);
-  const threshold = Math.max(2, Math.floor(q.length / 3));
-  if (distance <= threshold) return 60 - distance * 5;
-
-  if (tokenHits > 0) return 35 + tokenHits * 5;
-  return 0;
-}
-
-const FOOD_KEYWORDS = [
-  'tikka', 'curry', 'dal', 'rice', 'roti', 'chapati', 'naan', 'dosa', 'idli', 'paneer',
-  'chaat', 'biryani', 'kebab', 'shawarma', 'salad', 'soup', 'pizza', 'burger', 'pasta',
-  'noodle', 'ramen', 'sushi', 'taco', 'bread', 'cake', 'pie', 'porridge', 'casserole',
-  'stew', 'meal', 'dish', 'food', 'cuisine', 'dessert', 'pudding', 'halwa', 'laddoo',
-  'samosa', 'pakora', 'paratha', 'puri', 'bhaji', 'chutney', 'yogurt', 'yoghurt', 'milk',
-  'meat', 'chicken', 'mutton', 'fish', 'prawn', 'lentil', 'chickpea', 'potato', 'egg',
-  'cheese', 'butter', 'oil', 'ghee', 'hummus', 'falafel', 'gyro', 'paella', 'risotto',
-  'lasagna', 'omelette', 'oatmeal', 'smoothie', 'juice', 'coffee', 'latte', 'momo',
-  'litti', 'chokha', 'kadhi', 'tikka', 'chana', 'rajma', 'bhatura', 'samosa', 'thali',
-  'breakfast', 'lunch', 'dinner', 'snack', 'recipe', 'staple', 'appetizer', 'main course',
-];
-
-function looksLikeFood(title: string, description: string): boolean {
-  const haystack = `${title} ${description}`.toLowerCase();
-  return FOOD_KEYWORDS.some((keyword) => haystack.includes(keyword));
-}
-
-/**
- * Wikipedia opensearch — typo tolerant and returns relevance-ordered titles.
- */
-async function wikipediaTitles(query: string): Promise<string[]> {
-  const url =
-    'https://en.wikipedia.org/w/api.php?action=opensearch&format=json&limit=6&search=' +
-    encodeURIComponent(query);
-  const payload = await fetchJson<unknown>(url, { headers: { Accept: 'application/json' } });
-  if (!Array.isArray(payload)) return [];
-  const titles = payload[1];
-  if (!Array.isArray(titles)) return [];
-  return titles.filter((title): title is string => typeof title === 'string' && title.length > 1);
-}
-
-/**
- * Wikipedia does not match multi-word food names reliably ("kadhi chawal"
- * returns nothing while "daal chawal" resolves). We retry with the
- * significant words individually and keep the best scoring titles.
- */
-async function wikipediaFoodTitles(query: string): Promise<string[]> {
-  const primary = await wikipediaTitles(query);
-  if (primary.length) return primary;
-
-  const words = query
-    .split(/\s+/)
-    .map((word) => word.replace(/[^a-z0-9]/gi, ''))
-    .filter((word) => word.length > 2);
-  if (!words.length) return [];
-
-  const batches = await Promise.all(
-    words.slice(0, 3).map((word) => wikipediaTitles(word).catch(() => []))
-  );
-  const merged: string[] = [];
-  for (const batch of batches) {
-    for (const title of batch) {
-      if (!merged.includes(title)) merged.push(title);
-    }
-  }
-  return merged;
-}
-
-interface WikiSummary {
-  title?: string;
-  description?: string;
-  extract?: string;
-  type?: string;
-}
-
-async function wikipediaSummary(title: string): Promise<WikiSummary | null> {
-  const payload = await fetchJson<WikiSummary>(
-    `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title)}`,
-    { headers: { Accept: 'application/json' } },
-    TIMEOUT_MS
-  );
-  return payload && payload.type !== 'disambiguation' ? payload : null;
-}
-
-/**
- * Wikipedia descriptions that clearly identify the article as food. This
- * filters out restaurants, films, albums and other namesake pages.
- */
-const WIKI_FOOD_DESCRIPTORS = [
-  'dish',
-  'cuisine',
-  'food',
-  'meal',
-  'dessert',
-  'drink',
-  'beverage',
-  'snack',
-  'bread',
-  'curry',
-  'rice',
-  'stew',
-  'soup',
-  'noodle',
-  'pasta',
-  'salad',
-  'sausage',
-  'chicken',
-  'paneer',
-  'vegetable',
-  'fruit',
-  'breakfast',
-  'lunch',
-  'dinner',
-  'recipe',
-  'appetizer',
-  'street food',
-  'pastry',
-  'cake',
-  'pie',
-  'tart',
-  'porridge',
-  'kebab',
-  'tikka',
-  'chutney',
-  'sauce',
-  'chocolate',
-  'cheese',
-  'coffee',
-  'tea',
-  'juice',
-  'wine',
-  'beer',
-];
-
-const WIKI_NON_FOOD_DESCRIPTORS = [
-  'franchise',
-  'bombing',
-  'film',
-  'movie',
-  'album',
-  'song',
-  'video game',
-  'band',
-  'novel',
-  'company',
-  'building',
-  'village',
-  'town',
-  'municipality',
-  'river',
-  'mountain',
-  'sports',
-  'footballer',
-  'actor',
-  'singer',
-  'politician',
-  'bus route',
-  'restaurant chain',
-];
-
-function wikiDescriptionLooksLikeFood(description: string): boolean {
-  const lower = description.toLowerCase();
-  if (!lower.trim()) return true;
-  if (WIKI_NON_FOOD_DESCRIPTORS.some((word) => lower.includes(word))) return false;
-  return WIKI_FOOD_DESCRIPTORS.some((word) => lower.includes(word));
-}
-
-interface DdgResponse {
-  Abstract?: string;
-  AbstractText?: string;
-  Heading?: string;
-  Definition?: string;
-  DefinitionText?: string;
-  RelatedTopics?: { Text?: string; FirstURL?: string }[];
-}
-
-async function duckduckgoInstant(query: string): Promise<DdgResponse | null> {
-  const url =
-    'https://api.duckduckgo.com/?format=json&no_html=1&no_redirect=1&q=' +
-    encodeURIComponent(query);
-  return fetchJson<DdgResponse>(url, { headers: { Accept: 'application/json' } });
-}
-
-interface MealDbResponse {
-  meals?: {
-    strMeal?: string;
-    strArea?: string;
-    strCategory?: string;
-    strInstructions?: string;
-  }[];
-}
-
-/**
- * TheMealDB — free, keyless recipe database. Good for Indian dishes and for
- * a short description of what the dish actually is.
- */
-async function mealdbFoods(query: string): Promise<LiveFood[]> {
-  const term = query.trim();
-  if (term.length < 3) return [];
-  const payload = await fetchJson<MealDbResponse>(
-    `https://www.themealdb.com/api/json/v1/1/search.php?s=${encodeURIComponent(term)}`,
-    { headers: { Accept: 'application/json' } }
-  );
-  const meals = payload?.meals ?? [];
-  return meals.slice(0, 3).map((meal, index) => {
-    const name = (meal.strMeal ?? '').trim();
-    const instructions = (meal.strInstructions ?? '').replace(/\s+/g, ' ').trim();
-    const origin = meal.strArea ? `${meal.strArea} dish` : 'dish';
-    return {
-      id: `mealdb-food-${normalizeTitle(name).replace(/\s+/g, '-')}-${index}`,
-      name,
-      servingSize: '1 serving',
-      calories: 0,
-      protein: 0,
-      carbs: 0,
-      fat: 0,
-      description: instructions
-        ? `${origin}. ${instructions.slice(0, 160)}`
-        : `A ${origin}.`,
-      source: 'mealdb',
-    };
-  });
-}
-
-/* -------------------------------------------------------------------------- */
-/* Muscle mapping                                                              */
+/* Muscle group mapping                                                        */
 /* -------------------------------------------------------------------------- */
 
 const PRIMARY_GROUP_ORDER = [
@@ -604,7 +330,7 @@ export function muscleFromPrimaryGroup(group: string): Muscle {
 
 /**
  * Maps one of the app's native muscle buckets back onto the seven primary
- * muscle groups shown in live web results.
+ * muscle groups shown in live results.
  */
 export function primaryGroupFromMuscle(muscle: Muscle): string {
   switch (muscle) {
@@ -674,8 +400,7 @@ const FOOD_PROMPT = (query: string) =>
 [{"name":"Paneer Tikka","servingSize":"1 plate (200 g)","calories":330,"protein":20,"carbs":12,"fat":22,"description":"Marinated paneer and vegetables grilled in a tandoor."}]
 Return the top 5 real dishes matching the search "${query}". Correct any spelling mistake in the search (for example "panner tika" means "Paneer Tikka", "urad daal" means "Urad Dal", "masala dosa" stays "Masala Dosa"). Mix Indian and global cuisines. For each dish give a realistic per-standard-serving servingSize such as "1 bowl (150 g)" or "100 g", calories, and protein, carbs and fat in grams per that serving, plus one short sentence describing the dish. Use numbers only for calories, protein, carbs and fat.`;
 
-async function aiFoods(query: string): Promise<LiveFood[]> {
-  const payload = await geminiJson(FOOD_PROMPT(query));
+function parseFoods(payload: unknown): LiveFood[] {
   const rows = pickArray(payload, ['dishes', 'foods', 'results', 'items', 'data']);
   return rows
     .map((row, index): LiveFood | null => {
@@ -711,74 +436,15 @@ async function aiFoods(query: string): Promise<LiveFood[]> {
     .filter((item) => item.calories > 0);
 }
 
-async function wikiFoods(query: string): Promise<LiveFood[]> {
-  const titles = await wikipediaFoodTitles(query);
-  if (!titles.length) return [];
-  const output: LiveFood[] = [];
-  for (const title of titles.slice(0, 5)) {
-    const summary = await wikipediaSummary(title);
-    if (!summary) continue;
-    if (titleMatchScore(query, title) < 55) continue;
-    const description = stripHtml(summary.extract ?? '');
-    if (!wikiDescriptionLooksLikeFood(summary.description ?? '')) continue;
-    if (!looksLikeFood(title, description)) continue;
-    output.push({
-      id: `wiki-food-${normalizeTitle(title).replace(/\s+/g, '-')}`,
-      name: summary.title || title,
-      servingSize: '1 serving',
-      calories: 0,
-      protein: 0,
-      carbs: 0,
-      fat: 0,
-      description: description.split('. ').slice(0, 2).join('. '),
-      source: 'wikipedia',
-    });
-  }
-  return output;
-}
-
-async function ddgFoods(query: string): Promise<LiveFood[]> {
-  const payload = await duckduckgoInstant(query);
-  if (!payload) return [];
-  const abstract = stripHtml(payload.AbstractText ?? payload.Abstract ?? '');
-  const heading = (payload.Heading ?? '').trim();
-  const definition = stripHtml(payload.DefinitionText ?? payload.Definition ?? '');
-  const name = heading || query;
-  const description = abstract || definition;
-  if (!description) return [];
-  if (!looksLikeFood(name, description)) return [];
-  return [
-    {
-      id: `ddg-food-${normalizeTitle(name).replace(/\s+/g, '-')}`,
-      name,
-      servingSize: '1 serving',
-      calories: 0,
-      protein: 0,
-      carbs: 0,
-      fat: 0,
-      description: abstract || definition,
-      source: 'duckduckgo',
-    },
-  ];
-}
-
 /**
- * Looks a dish up on the live internet. Runs the AI lookup together with the
- * Wikipedia and DuckDuckGo fallbacks in parallel and merges the results.
- * Resolves to an empty array when offline — it never rejects.
+ * Looks a dish up with Google Gemini. Throws a {@link LiveLookupError} with the
+ * exact failure reason when the request fails.
  */
 export async function lookupFoods(query: string): Promise<LiveFood[]> {
   const term = query.trim();
   if (term.length < 2) return [];
-
-  const [ai, wiki, ddg, mealdb] = await Promise.all([
-    aiFoods(term).catch(() => []),
-    wikiFoods(term).catch(() => []),
-    ddgFoods(term).catch(() => []),
-    mealdbFoods(term).catch(() => []),
-  ]);
-
-  return dedupeFoods([...ai, ...wiki, ...ddg, ...mealdb]);
+  const payload = await geminiJson(FOOD_PROMPT(term));
+  return dedupeFoods(parseFoods(payload));
 }
 
 /* -------------------------------------------------------------------------- */
@@ -817,8 +483,9 @@ async function writeCache<T>(
 }
 
 /**
- * Looks a dish up on the live internet, with a local cache in front of the
- * network so repeated searches are instant and survive a dropped connection.
+ * Looks a dish up with Gemini, with a local cache in front of the network so
+ * repeated searches are instant. Errors from Gemini are re-thrown so the UI can
+ * show them; only a genuinely cached result short-circuits the request.
  */
 export async function lookupFoodsCached(query: string): Promise<LiveFood[]> {
   const term = query.trim().toLowerCase();
@@ -829,36 +496,8 @@ export async function lookupFoodsCached(query: string): Promise<LiveFood[]> {
   if (hit) return hit.value;
 
   const found = await lookupFoods(term);
-  if (found.length) {
-    await writeCache(FOOD_CACHE_KEY, term, found);
-    return found;
-  }
-
-  // The live lookup came back empty — fall back to a stale cache entry.
-  const stale = cached.find((entry) => entry.key === term);
-  return stale?.value ?? [];
-}
-
-/**
- * Looks an exercise up on the live internet, with a local cache in front of
- * the network.
- */
-export async function lookupExercisesCached(query: string): Promise<LiveExercise[]> {
-  const term = query.trim().toLowerCase();
-  if (term.length < 3) return [];
-
-  const cached = await readCache<LiveExercise[]>(EXERCISE_CACHE_KEY);
-  const hit = cached.find((entry) => entry.key === term);
-  if (hit) return hit.value;
-
-  const found = await lookupExercises(term);
-  if (found.length) {
-    await writeCache(EXERCISE_CACHE_KEY, term, found);
-    return found;
-  }
-
-  const stale = cached.find((entry) => entry.key === term);
-  return stale?.value ?? [];
+  if (found.length) await writeCache(FOOD_CACHE_KEY, term, found);
+  return found;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -870,8 +509,7 @@ const EXERCISE_PROMPT = (query: string) =>
 [{"name":"Incline Dumbbell Press","muscleGroup":"Chest","equipment":"Dumbbell","form":"Set the bench at 30 degrees, lower the dumbbells to chest height, then press up and slightly together."}]
 Return the top 5 real gym exercises matching the search "${query}". Correct any spelling mistake (for example "incline dumbell press" means "Incline Dumbbell Press", "pec deck" means "Pec Deck Fly"). Set muscleGroup to exactly one of Chest, Back, Shoulders, Biceps, Triceps, Legs, Core. Set equipment to one of Barbell, Dumbbell, Cable, Machine, Kettlebell, Band, Bodyweight. Write form as one short sentence describing setup, key cue and range of motion.`;
 
-async function aiExercises(query: string): Promise<LiveExercise[]> {
-  const payload = await geminiJson(EXERCISE_PROMPT(query));
+function parseExercises(payload: unknown): LiveExercise[] {
   const rows = pickArray(payload, ['exercises', 'results', 'items', 'data']);
   return rows
     .map((row, index): LiveExercise | null => {
@@ -881,15 +519,21 @@ async function aiExercises(query: string): Promise<LiveExercise[]> {
       if (!name) return null;
       const group = normalizePrimaryGroup(
         str(
-          record.primaryGroup ??
-            record.muscleGroup ??
+          record.muscleGroup ??
             record.muscle_group ??
+            record.primaryGroup ??
             record.muscle ??
             record.group
         )
       );
       const form = str(
-        record.form ?? record.formSummary ?? record.form_tip ?? record.tip ?? record.description ?? ''
+        record.form ??
+          record.formTip ??
+          record.form_tip ??
+          record.formSummary ??
+          record.tip ??
+          record.description ??
+          ''
       );
       const equipment =
         str(record.equipment ?? record.equipmentUsed) || equipmentFromText(name, form);
@@ -906,53 +550,18 @@ async function aiExercises(query: string): Promise<LiveExercise[]> {
     .filter((item): item is LiveExercise => Boolean(item));
 }
 
-const EXERCISE_KEYWORDS = [
-  'press', 'fly', 'row', 'curl', 'extension', 'squat', 'lunge', 'raise', 'deadlift',
-  'pull', 'dip', 'exercise', 'workout', 'thrust', 'bridge', 'plank', 'stretch', 'shrug',
-  'punch', 'kick', 'swing', 'twist', 'crunch', 'sit-up', 'burpee', 'mountain climber',
-  'bench', 'gym', 'strength training', 'resistance training',
-];
-
-async function wikiExercises(query: string): Promise<LiveExercise[]> {
-  const titles = await wikipediaTitles(query);
-  if (!titles.length) return [];
-  const output: LiveExercise[] = [];
-  for (const title of titles.slice(0, 4)) {
-    const summary = await wikipediaSummary(title);
-    if (!summary) continue;
-    const description = stripHtml(summary.extract ?? '');
-    const haystack = `${title} ${description}`.toLowerCase();
-    if (!EXERCISE_KEYWORDS.some((keyword) => haystack.includes(keyword))) continue;
-    const group = normalizePrimaryGroup(haystack);
-    output.push({
-      id: `wiki-ex-${normalizeTitle(title).replace(/\s+/g, '-')}`,
-      name: summary.title || title,
-      primaryGroup: group,
-      muscle: muscleFromPrimaryGroup(group),
-      equipment: equipmentFromText(title, description),
-      form: description.split('. ')[0] ?? description,
-      source: 'wikipedia',
-    });
-  }
-  return output;
-}
-
 /**
- * Looks an exercise up on the live internet. Never rejects — an empty array
- * means the app should fall back to the local library.
+ * Looks an exercise up with Google Gemini. Throws a {@link LiveLookupError}
+ * with the exact failure reason when the request fails.
  */
 export async function lookupExercises(query: string): Promise<LiveExercise[]> {
   const term = query.trim();
   if (term.length < 3) return [];
-
-  const [ai, wiki] = await Promise.all([
-    aiExercises(term).catch(() => []),
-    wikiExercises(term).catch(() => []),
-  ]);
+  const payload = await geminiJson(EXERCISE_PROMPT(term));
 
   const seen = new Set<string>();
   const output: LiveExercise[] = [];
-  for (const item of [...ai, ...wiki]) {
+  for (const item of parseExercises(payload)) {
     const key = normalizeTitle(item.name);
     if (!key || seen.has(key)) continue;
     seen.add(key);
@@ -960,4 +569,20 @@ export async function lookupExercises(query: string): Promise<LiveExercise[]> {
     if (output.length >= MAX_RESULTS) break;
   }
   return output;
+}
+
+/**
+ * Looks an exercise up with Gemini, with a local cache in front of the network.
+ */
+export async function lookupExercisesCached(query: string): Promise<LiveExercise[]> {
+  const term = query.trim().toLowerCase();
+  if (term.length < 3) return [];
+
+  const cached = await readCache<LiveExercise[]>(EXERCISE_CACHE_KEY);
+  const hit = cached.find((entry) => entry.key === term);
+  if (hit) return hit.value;
+
+  const found = await lookupExercises(term);
+  if (found.length) await writeCache(EXERCISE_CACHE_KEY, term, found);
+  return found;
 }

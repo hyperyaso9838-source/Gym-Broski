@@ -28,7 +28,7 @@ export default function TabLayout() {
           sceneStyle: { backgroundColor: colors.bg },
         }}
       >
-        <Tabs.Screen name="index" options={{ title: 'My Plan' }} />
+        <Tabs.Screen name="index" options={{ title: 'Me' }} />
         <Tabs.Screen name="nutrition" options={{ title: 'Nutrition' }} />
         <Tabs.Screen name="workouts" options={{ title: 'Workouts' }} />
       </Tabs>

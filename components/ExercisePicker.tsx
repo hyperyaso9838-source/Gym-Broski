@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -23,12 +24,25 @@ import { AppText } from './AppText';
 import { Input } from './Input';
 import { EXERCISE_LIBRARY, MUSCLE_GROUPS } from '@/lib/exercises';
 import { Muscle } from '@/lib/types';
-import { RemoteExercise, searchRemoteExercises } from '@/lib/wger';
 import {
   TieredExercise,
   searchExercisesTiered,
   shareExercise,
 } from '@/lib/tieredSearch';
+
+/** "Legs" is a display group covering every lower-body bucket. */
+function matchesFilter(muscle: Muscle, filter: string): boolean {
+  if (filter === 'All') return true;
+  if (filter === 'Legs') {
+    return (
+      muscle === 'Quads' ||
+      muscle === 'Hamstrings' ||
+      muscle === 'Glutes' ||
+      muscle === 'Calves'
+    );
+  }
+  return muscle === filter;
+}
 
 interface Props {
   visible: boolean;
@@ -46,8 +60,7 @@ export function ExercisePicker({
   title = 'Add exercise',
 }: Props) {
   const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<Muscle | 'All'>('All');
-  const [remote, setRemote] = useState<RemoteExercise[]>([]);
+  const [filter, setFilter] = useState<string>('All');
   const [tiered, setTiered] = useState<TieredExercise[]>([]);
   const [tierCounts, setTierCounts] = useState({
     local: 0,
@@ -56,6 +69,7 @@ export function ExercisePicker({
   });
   const [remoteLoading, setRemoteLoading] = useState(false);
   const [remoteTried, setRemoteTried] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
   const [customName, setCustomName] = useState('');
   const [customMuscle, setCustomMuscle] = useState<Muscle>('Chest');
 
@@ -63,10 +77,10 @@ export function ExercisePicker({
     if (!visible) {
       setQuery('');
       setFilter('All');
-      setRemote([]);
       setTiered([]);
       setRemoteLoading(false);
       setRemoteTried(false);
+      setSearchError(null);
       setCustomName('');
     }
   }, [visible]);
@@ -74,7 +88,7 @@ export function ExercisePicker({
   const results = useMemo(() => {
     const q = query.trim().toLowerCase();
     return EXERCISE_LIBRARY.filter((exercise) => {
-      if (filter !== 'All' && exercise.muscle !== filter) return false;
+      if (filter !== 'All' && !matchesFilter(exercise.muscle, filter)) return false;
       if (!q) return true;
       return (
         exercise.name.toLowerCase().includes(q) ||
@@ -85,33 +99,40 @@ export function ExercisePicker({
   }, [query, filter]);
 
   /**
-   * Searches the two crowd-sourced tiers — the local device store and the
-   * shared Supabase cloud — alongside the wger catalogue, and only falls
-   * through to the live internet lookup when those come up short.
+   * Searches the local device store, the shared Supabase cloud, and a direct
+   * Google Gemini AI search. A Gemini failure is surfaced verbatim.
    */
   useEffect(() => {
     const term = query.trim();
     if (!visible || term.length < 3) {
-      setRemote([]);
       setTiered([]);
       setRemoteLoading(false);
       setRemoteTried(false);
+      setSearchError(null);
       return;
     }
     let active = true;
+    setRemoteLoading(true);
+    setSearchError(null);
     const timer = setTimeout(async () => {
-      const [tieredFound, wgerFound] = await Promise.all([
-        searchExercisesTiered(term).catch(() => null),
-        searchRemoteExercises(term).catch(() => []),
-      ]);
-      if (!active) return;
-      setTiered(tieredFound?.results ?? []);
-      setTierCounts(
-        tieredFound?.counts ?? { local: 0, shared: 0, live: 0 }
-      );
-      setRemote(wgerFound);
-      setRemoteLoading(false);
-      setRemoteTried(true);
+      try {
+        const tieredFound = await searchExercisesTiered(term);
+        if (!active) return;
+        setTiered(tieredFound.results);
+        setTierCounts(tieredFound.counts);
+        setSearchError(tieredFound.error ?? null);
+      } catch (error) {
+        if (!active) return;
+        setTiered([]);
+        setSearchError(
+          error instanceof Error ? error.message : 'Google AI search failed.'
+        );
+      } finally {
+        if (active) {
+          setRemoteLoading(false);
+          setRemoteTried(true);
+        }
+      }
     }, 450);
     return () => {
       active = false;
@@ -154,12 +175,6 @@ export function ExercisePicker({
     [tiered, localNames]
   );
 
-  const remoteResults = remote.filter(
-    (exercise) =>
-      !localNames.has(exercise.name.toLowerCase()) &&
-      !tiered.some((entry) => entry.name.toLowerCase() === exercise.name.toLowerCase())
-  );
-
   const addCustom = () => {
     const name = customName.trim();
     if (!name) return;
@@ -174,7 +189,7 @@ export function ExercisePicker({
     setCustomName('');
   };
 
-  const liveCount = webResults.length + remoteResults.length;
+  const liveCount = webResults.length;
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
@@ -224,7 +239,7 @@ export function ExercisePicker({
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={styles.filterRow}
           >
-            {(['All', ...MUSCLE_GROUPS] as (Muscle | 'All')[]).map((group) => (
+            {['All', 'Chest', 'Back', 'Shoulders', 'Arms', 'Legs', 'Core'].map((group) => (
               <Pressable
                 key={group}
                 onPress={() => setFilter(group)}
@@ -234,8 +249,7 @@ export function ExercisePicker({
               >
                 <AppText
                   variant="caption"
-                  tone={filter === group ? 'accent' : 'muted'}
-                  style={styles.filterText}
+                  style={[styles.filterText, filter === group && styles.filterTextActive]}
                 >
                   {group}
                 </AppText>
@@ -331,17 +345,19 @@ export function ExercisePicker({
                   />
                 ))}
 
-                {webResults.length > 0 || remoteResults.length > 0 ? (
-                  <View style={styles.remoteHeader}>
-                    <Wifi size={13} color={colors.accent} />
-                    <AppText variant="caption" tone="accent" style={styles.remoteHeaderText}>
-                      LIVE FROM THE WEB
+                <View style={styles.remoteHeader}>
+                  <Wifi size={13} color={colors.accent} />
+                  <AppText variant="caption" tone="accent" style={styles.remoteHeaderText}>
+                    {remoteLoading ? 'SEARCHING WITH GOOGLE AI…' : 'GOOGLE AI RESULTS'}
+                  </AppText>
+                </View>
+
+                {remoteLoading && webResults.length === 0 ? (
+                  <View style={styles.aiLoadingRow}>
+                    <ActivityIndicator size="small" color={colors.accent} />
+                    <AppText variant="caption" tone="muted">
+                      Searching with Google AI…
                     </AppText>
-                    {remoteLoading ? (
-                      <AppText variant="caption" tone="faint">
-                        searching…
-                      </AppText>
-                    ) : null}
                   </View>
                 ) : null}
 
@@ -357,22 +373,19 @@ export function ExercisePicker({
                   />
                 ))}
 
-                {remoteResults.map((exercise) => (
-                  <ExerciseRow
-                    key={exercise.id}
-                    name={exercise.name}
-                    group={exercise.muscle}
-                    equipment={exercise.equipment}
-                    form={exercise.form}
-                    badge="WGER"
-                    onPress={() => onAdd(exercise.name, exercise.muscle)}
-                  />
-                ))}
+                {!remoteLoading && searchError ? (
+                  <View style={styles.aiErrorRow}>
+                    <AlertTriangle size={13} color={colors.danger} />
+                    <AppText variant="caption" tone="danger" style={styles.aiErrorText}>
+                      {searchError}
+                    </AppText>
+                  </View>
+                ) : null}
 
-                {!remoteLoading && remoteTried && tiered.length + remoteResults.length === 0 ? (
+                {!remoteLoading && remoteTried && !searchError && tiered.length === 0 ? (
                   <AppText variant="caption" tone="faint" style={styles.remoteEmpty}>
                     Nothing found for “{query.trim()}” on this device, in the community
-                    database or online. Add it as a custom exercise below.
+                    database or on Google AI. Add it as a custom exercise below.
                   </AppText>
                 ) : null}
               </View>
@@ -417,8 +430,10 @@ export function ExercisePicker({
                   >
                     <AppText
                       variant="caption"
-                      tone={customMuscle === group ? 'accent' : 'muted'}
-                      style={styles.filterText}
+                      style={[
+                        styles.filterText,
+                        customMuscle === group && styles.filterTextActive,
+                      ]}
                     >
                       {group}
                     </AppText>
@@ -553,7 +568,8 @@ const styles = StyleSheet.create({
     backgroundColor: colors.accentSoft,
     borderColor: 'rgba(255,107,0,0.4)',
   },
-  filterText: { fontWeight: '600' },
+  filterText: { fontWeight: '700', color: '#FFFFFF' },
+  filterTextActive: { color: colors.accent },
   pickerList: {
     paddingHorizontal: spacing.xl,
     paddingBottom: 280,
@@ -599,6 +615,29 @@ const styles = StyleSheet.create({
   },
   rowBadgeText: { fontSize: 9, fontWeight: '800', letterSpacing: 0.6 },
   remoteEmpty: { lineHeight: 17 },
+  aiLoadingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingVertical: spacing.md,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.md,
+    backgroundColor: colors.card,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  aiErrorRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 6,
+    paddingVertical: spacing.md,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.md,
+    backgroundColor: colors.card,
+    borderWidth: 1,
+    borderColor: 'rgba(255,97,97,0.3)',
+  },
+  aiErrorText: { flex: 1, lineHeight: 16 },
   customCard: {
     marginTop: spacing.lg,
     gap: spacing.md,

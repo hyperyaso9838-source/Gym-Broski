@@ -3,14 +3,14 @@ import { Redirect } from 'expo-router';
 import { StyleSheet, Text, View } from 'react-native';
 import { useApp } from '@/lib/store';
 import { colors, font, radius, spacing } from '@/lib/theme';
-import { ForgeLogo } from '@/components/ForgeLogo';
+import { BroskiLogo } from '@/components/BroskiLogo';
 import { Skeleton } from '@/components/Skeleton';
 
 function BootScreen() {
   return (
     <View style={styles.boot}>
-      <ForgeLogo size={78} />
-      <Text style={styles.brand}>FORGE</Text>
+      <BroskiLogo size={78} />
+      <Text style={styles.brand}>GYM BROSKI</Text>
       <Text style={styles.tagline}>
         Training, nutrition, and recovery in one place.
       </Text>
@@ -42,11 +42,11 @@ const styles = StyleSheet.create({
   },
   brand: {
     color: colors.text,
-    fontSize: font.display,
+    fontSize: font.h2,
     fontWeight: '900',
-    letterSpacing: 6,
+    letterSpacing: 2,
+    textAlign: 'center',
     marginTop: spacing.md,
-    marginLeft: 6,
   },
   tagline: {
     color: colors.textMuted,

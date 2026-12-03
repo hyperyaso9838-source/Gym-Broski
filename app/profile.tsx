@@ -412,7 +412,7 @@ export default function ProfileScreen() {
           <View style={styles.footerBrand}>
             <User size={12} color={colors.textFaint} />
             <AppText variant="caption" tone="faint">
-              FORGE · v{currentVersion()}
+              GYM BROSKI · v{currentVersion()}
             </AppText>
           </View>
         </View>

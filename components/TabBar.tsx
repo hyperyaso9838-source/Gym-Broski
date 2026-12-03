@@ -14,7 +14,7 @@ const ICONS = {
 } as const;
 
 const LABELS: Record<string, string> = {
-  index: 'My Plan',
+  index: 'Me',
   nutrition: 'Nutrition',
   workouts: 'Workouts',
 };

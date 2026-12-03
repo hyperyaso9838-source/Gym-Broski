@@ -16,7 +16,6 @@ import {
   Plus,
   Settings2,
   ShieldCheck,
-  Sparkles,
   Target,
   UtensilsCrossed,
 } from 'lucide-react-native';
@@ -39,14 +38,6 @@ const MEAL_ICON: Record<MealType, string> = {
   Snacks: 'S',
 };
 
-const INJURY_LABEL: Record<string, string> = {
-  knee: 'Knees',
-  lower_back: 'Lower back',
-  shoulder: 'Shoulders',
-  wrist: 'Wrists',
-  ankle: 'Ankles',
-  neck: 'Neck',
-};
 
 const DIET_LABEL: Record<string, string> = {
   none: 'No diet preference',
@@ -174,23 +165,6 @@ export default function PlanScreen() {
         </Pressable>
       </View>
 
-      <View style={styles.badgeRow}>
-        <View style={styles.badge}>
-          <Sparkles size={12} color={colors.accent} />
-          <AppText variant="caption" tone="accent" style={styles.badgeText}>
-            {session?.isDemo ? 'Demo mode' : 'Plan active'}
-          </AppText>
-        </View>
-        <View style={styles.badge}>
-          <ShieldCheck size={12} color={colors.success} />
-          <AppText variant="caption" tone="muted" style={styles.badgeText}>
-            {profile.injuries.length === 0
-              ? 'No injuries flagged'
-              : `${profile.injuries.length} injury filter${profile.injuries.length > 1 ? 's' : ''} on`}
-          </AppText>
-        </View>
-      </View>
-
       <Pressable
         onPress={beginWorkout}
         accessibilityRole="button"
@@ -291,9 +265,9 @@ export default function PlanScreen() {
       <View style={styles.statRow}>
         <StatTile label="BMI" value={`${plan.bmi}`} hint={plan.bmiCategory} Icon={Target} />
         <StatTile
-          label="Daily burn"
+          label="Maintenance"
           value={formatNumber(plan.tdee)}
-          hint="TDEE kcal"
+          hint="calories"
           Icon={Flame}
         />
         <StatTile
@@ -308,6 +282,8 @@ export default function PlanScreen() {
         title="Daily targets"
         action="Edit plan"
         onAction={() => router.push({ pathname: '/onboarding', params: { edit: '1' } })}
+        secondaryAction="Change values"
+        onSecondaryAction={() => router.push({ pathname: '/onboarding', params: { edit: '1' } })}
       />
       <Card style={styles.targetsCard}>
         <View style={styles.calorieRow}>
@@ -351,13 +327,6 @@ export default function PlanScreen() {
             <ShieldCheck size={13} color={colors.success} />
             <AppText variant="caption" tone="muted">
               {profile.allergies.length} allergen{profile.allergies.length > 1 ? 's' : ''} excluded
-            </AppText>
-          </View>
-        ) : null}
-        {profile.injuries.length > 0 ? (
-          <View style={styles.preferenceChip}>
-            <AppText variant="caption" tone="muted">
-              Avoiding {profile.injuries.map((i) => INJURY_LABEL[i] ?? i).join(', ')}
             </AppText>
           </View>
         ) : null}
@@ -567,21 +536,34 @@ function SectionHeader({
   title,
   action,
   onAction,
+  secondaryAction,
+  onSecondaryAction,
 }: {
   title: string;
   action?: string;
   onAction?: () => void;
+  secondaryAction?: string;
+  onSecondaryAction?: () => void;
 }) {
   return (
     <View style={styles.sectionHeader}>
       <AppText variant="h3">{title}</AppText>
-      {action && onAction ? (
-        <Pressable onPress={onAction} accessibilityRole="button" hitSlop={8}>
-          <AppText variant="small" tone="accent" style={styles.sectionAction}>
-            {action}
-          </AppText>
-        </Pressable>
-      ) : null}
+      <View style={styles.sectionActions}>
+        {secondaryAction && onSecondaryAction ? (
+          <Pressable onPress={onSecondaryAction} accessibilityRole="button" hitSlop={8}>
+            <AppText variant="small" tone="muted" style={styles.sectionSecondary}>
+              {secondaryAction}
+            </AppText>
+          </Pressable>
+        ) : null}
+        {action && onAction ? (
+          <Pressable onPress={onAction} accessibilityRole="button" hitSlop={8}>
+            <AppText variant="small" tone="accent" style={styles.sectionAction}>
+              {action}
+            </AppText>
+          </Pressable>
+        ) : null}
+      </View>
     </View>
   );
 }
@@ -661,24 +643,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   avatarText: { letterSpacing: 0.4 },
-  badgeRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: spacing.sm,
-    marginTop: spacing.md,
-  },
-  badge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: colors.card,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: radius.pill,
-    paddingVertical: 5,
-    paddingHorizontal: 10,
-  },
-  badgeText: { fontSize: 11, fontWeight: '600' },
   heroPress: { marginTop: spacing.lg },
   hero: {
     borderRadius: radius.xl,
@@ -769,7 +733,9 @@ const styles = StyleSheet.create({
     marginTop: spacing.xxl,
     marginBottom: spacing.md,
   },
+  sectionActions: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
   sectionAction: { fontWeight: '700' },
+  sectionSecondary: { fontWeight: '600' },
   targetsCard: { gap: spacing.lg },
   calorieRow: {
     flexDirection: 'row',

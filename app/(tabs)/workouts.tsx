@@ -192,7 +192,11 @@ export default function WorkoutsScreen() {
       <Pressable
         onPress={startToday}
         accessibilityRole="button"
-        accessibilityLabel={`Start ${workout?.label ?? 'workout'}`}
+        accessibilityLabel={
+          !workout || workout.isRest || workout.exercises.length === 0
+            ? 'Formulate weekly exercise plan'
+            : `Start ${workout.label}`
+        }
         style={styles.todayPress}
       >
         <LinearGradient
@@ -242,12 +246,21 @@ export default function WorkoutsScreen() {
                   ? `${workout.exercises.length} exercises`
                   : 'Nothing planned yet'}
             </AppText>
-            <View style={styles.startPill}>
-              <Play size={13} color={colors.onAccent} fill={colors.onAccent} />
-              <AppText variant="caption" style={styles.startText}>
-                Start workout
-              </AppText>
-            </View>
+            {!workout || workout.isRest || workout.exercises.length === 0 ? (
+              <View style={styles.startPill}>
+                <Plus size={13} color={colors.onAccent} />
+                <AppText variant="caption" style={styles.startText}>
+                  Formulate Plan
+                </AppText>
+              </View>
+            ) : (
+              <View style={styles.startPill}>
+                <Play size={13} color={colors.onAccent} fill={colors.onAccent} />
+                <AppText variant="caption" style={styles.startText}>
+                  Start workout
+                </AppText>
+              </View>
+            )}
           </View>
         </LinearGradient>
       </Pressable>

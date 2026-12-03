@@ -7,10 +7,9 @@
  * Tier 2 — Shared cloud: the Supabase `shared_dishes` / `shared_exercises`
  *          tables, so a dish or exercise discovered by one user is instantly
  *          available to everyone else.
- * Tier 3 — Live internet: the Google Gemini AI lookup with the Wikipedia and
- *          TheMealDB fallbacks. Only kicked in when tiers 1 and 2 together
- *          return fewer than three matches, so a popular dish never costs
- *          mobile data.
+ * Tier 3 — Google Gemini AI: a direct, always-on AI search. Each search hits
+ *          Gemini so fresh dishes/exercises are found and shared even when the
+ *          local and cloud tiers already have matches.
  *
  * Anything the live lookup (or the user) discovers is written back to the
  * local device store and upserted into the shared cloud, so the catalogue
@@ -19,12 +18,12 @@
 
 import { estimateMacros } from './foodDb';
 import {
-  LiveFood,
-  LiveExercise,
   lookupFoodsCached,
   lookupExercisesCached,
   muscleFromPrimaryGroup,
   normalizePrimaryGroup,
+  LiveFood,
+  LiveExercise,
 } from './liveLookup';
 import {
   LocalDish,
@@ -71,9 +70,6 @@ export interface TieredExercise {
   tier: SearchTier;
   detail: string;
 }
-
-/** The live lookup only runs when the local + shared tiers are this thin. */
-const LIVE_LOOKUP_THRESHOLD = 3;
 
 function keyOf(name: string): string {
   return normalizeSharedName(name) || name.trim().toLowerCase();
@@ -188,6 +184,8 @@ export interface TieredFoodResult {
   /** True when the shared cloud answered. */
   usedCloud: boolean;
   counts: { local: number; shared: number; live: number };
+  /** Exact Google AI error message, when the live lookup failed. */
+  error?: string;
 }
 
 /**
@@ -220,10 +218,10 @@ export async function searchFoodsTiered(query: string): Promise<TieredFoodResult
     merged.push(item);
   }
 
-  const known = merged.length;
   let liveResults: TieredFood[] = [];
-  if (known < LIVE_LOOKUP_THRESHOLD) {
-    const found = await lookupFoodsCached(term).catch(() => [] as LiveFood[]);
+  let liveError: string | undefined;
+  try {
+    const found = await lookupFoodsCached(term);
     liveResults = found.map(dishFromLive);
     for (const item of liveResults) {
       const key = keyOf(item.name);
@@ -247,6 +245,9 @@ export async function searchFoodsTiered(query: string): Promise<TieredFoodResult
         }).catch(() => undefined)
       )
     );
+  } catch (error) {
+    liveError =
+      error instanceof Error ? error.message : 'Google AI search failed.';
   }
 
   // Cache what the cloud returned so the next search is instant and offline.
@@ -270,8 +271,9 @@ export async function searchFoodsTiered(query: string): Promise<TieredFoodResult
 
   return {
     results: merged,
-    usedLive: liveResults.length > 0 || known < LIVE_LOOKUP_THRESHOLD,
+    usedLive: true,
     usedCloud: cloud.length > 0,
+    error: liveError,
     counts: {
       local: localResults.length,
       shared: sharedResults.length,
@@ -369,6 +371,8 @@ export interface TieredExerciseResult {
   usedLive: boolean;
   usedCloud: boolean;
   counts: { local: number; shared: number; live: number };
+  /** Exact Google AI error message, when the live lookup failed. */
+  error?: string;
 }
 
 /**
@@ -401,10 +405,10 @@ export async function searchExercisesTiered(
     merged.push(item);
   }
 
-  const known = merged.length;
   let liveResults: TieredExercise[] = [];
-  if (known < LIVE_LOOKUP_THRESHOLD) {
-    const found = await lookupExercisesCached(term).catch(() => [] as LiveExercise[]);
+  let liveError: string | undefined;
+  try {
+    const found = await lookupExercisesCached(term);
     liveResults = found.map(exerciseFromLive);
     for (const item of liveResults) {
       const key = keyOf(item.name);
@@ -424,6 +428,9 @@ export async function searchExercisesTiered(
         }).catch(() => undefined)
       )
     );
+  } catch (error) {
+    liveError =
+      error instanceof Error ? error.message : 'Google AI search failed.';
   }
 
   await Promise.all(
@@ -443,8 +450,9 @@ export async function searchExercisesTiered(
 
   return {
     results: merged,
-    usedLive: liveResults.length > 0 || known < LIVE_LOOKUP_THRESHOLD,
+    usedLive: true,
     usedCloud: cloud.length > 0,
+    error: liveError,
     counts: {
       local: localResults.length,
       shared: sharedResults.length,
