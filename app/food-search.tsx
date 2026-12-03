@@ -5,6 +5,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  TextInput,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -13,6 +14,7 @@ import {
   AlertCircle,
   Clock,
   Globe2,
+  Minus,
   PenLine,
   Plus,
   Search,
@@ -61,6 +63,57 @@ const PREP_PRESETS = [
   'Extra cheese',
 ];
 
+type PortionUnit = 'bowl' | 'grams' | 'pieces' | 'plate' | 'serving';
+
+interface PortionUnitDef {
+  key: PortionUnit;
+  label: string;
+  /** How many grams one unit of this portion contains. */
+  grams: number;
+  /** Default amount shown when the unit is picked. */
+  defaultAmount: number;
+  step: number;
+  hint: string;
+}
+
+const PORTION_UNITS: PortionUnitDef[] = [
+  { key: 'bowl', label: 'Bowl (katori)', grams: 150, defaultAmount: 1, step: 0.5, hint: '150 g per bowl' },
+  { key: 'grams', label: 'Grams (g)', grams: 1, defaultAmount: 150, step: 25, hint: 'weigh it exactly' },
+  { key: 'pieces', label: 'Pieces / Roti', grams: 0, defaultAmount: 1, step: 1, hint: 'count each piece' },
+  { key: 'plate', label: 'Plate', grams: 0, defaultAmount: 1, step: 0.5, hint: 'one full plate' },
+  { key: 'serving', label: 'Serving', grams: 0, defaultAmount: 1, step: 0.5, hint: 'listed serving' },
+];
+
+/** Reads grams out of a serving string like "1 bowl (150 g)" or "100g". */
+function servingGrams(serving: string): number | null {
+  const match = serving.match(/(\d+(?:\.\d+)?)\s*(?:g|gm|grams?)\b/i);
+  if (!match) return null;
+  const grams = parseFloat(match[1]);
+  return Number.isFinite(grams) && grams > 0 ? grams : null;
+}
+
+/**
+ * The multiplier applied to the listed per-serving macros for the chosen
+ * portion. Grams and bowls are normalised against the item's own serving
+ * weight; countable units (pieces, plates, servings) scale directly.
+ */
+function portionMultiplier(
+  unit: PortionUnit,
+  amount: number,
+  serving: string
+): number {
+  const safeAmount = Number.isFinite(amount) && amount > 0 ? amount : 1;
+  const def = PORTION_UNITS.find((entry) => entry.key === unit) ?? PORTION_UNITS[0];
+  if (!def.grams) return safeAmount;
+  const baseGrams = servingGrams(serving) ?? 100;
+  const totalGrams = def.key === 'grams' ? safeAmount : safeAmount * def.grams;
+  return totalGrams / baseGrams;
+}
+
+function formatAmount(amount: number): string {
+  return Number.isInteger(amount) ? String(amount) : amount.toFixed(1);
+}
+
 export default function FoodSearchScreen() {
   const params = useLocalSearchParams<{ meal?: string }>();
   const { data, addFood, showToast, toggleFavorite, addRecentSearch } = useApp();
@@ -89,6 +142,9 @@ export default function FoodSearchScreen() {
   const [mProtein, setMProtein] = useState('');
   const [mCarbs, setMCarbs] = useState('');
   const [mFat, setMFat] = useState('');
+  const [selectedFood, setSelectedFood] = useState<FoodItem | null>(null);
+  const [portionUnit, setPortionUnit] = useState<PortionUnit>('bowl');
+  const [portionAmount, setPortionAmount] = useState(1);
   const requestId = useRef(0);
 
   // Local fuzzy matches — always available, even fully offline.
@@ -223,41 +279,94 @@ export default function FoodSearchScreen() {
     [tieredItems]
   );
 
-  const logItem = (item: FoodItem) => {
-    const calories = Math.round(item.calories * adjustment.caloriesMultiplier);
-    const fat = Math.round(item.fat * adjustment.fatMultiplier * 10) / 10;
+  const openPortion = (item: FoodItem) => {
+    haptic('light');
+    setSelectedFood(item);
+    setPortionUnit('bowl');
+    setPortionAmount(1);
+  };
+
+  const portionDef =
+    PORTION_UNITS.find((entry) => entry.key === portionUnit) ?? PORTION_UNITS[0];
+  const portionMultiplierValue = selectedFood
+    ? portionMultiplier(portionUnit, portionAmount, selectedFood.serving) *
+      adjustment.caloriesMultiplier
+    : 1;
+  const portionFatMultiplierValue = selectedFood
+    ? portionMultiplier(portionUnit, portionAmount, selectedFood.serving) *
+      adjustment.fatMultiplier
+    : 1;
+  const portionCalories = selectedFood
+    ? Math.round(selectedFood.calories * portionMultiplierValue)
+    : 0;
+  const portionProtein = selectedFood
+    ? Math.round(selectedFood.protein * portionMultiplierValue * 10) / 10
+    : 0;
+  const portionCarbs = selectedFood
+    ? Math.round(selectedFood.carbs * portionMultiplierValue * 10) / 10
+    : 0;
+  const portionFat = selectedFood
+    ? Math.round(selectedFood.fat * portionFatMultiplierValue * 10) / 10
+    : 0;
+
+  const portionLabel = selectedFood
+    ? `${formatAmount(portionAmount)} ${
+        portionUnit === 'grams'
+          ? 'g'
+          : portionUnit === 'bowl'
+            ? portionAmount === 1
+              ? 'bowl'
+              : 'bowls'
+            : portionUnit === 'pieces'
+              ? portionAmount === 1
+                ? 'piece'
+                : 'pieces'
+              : portionUnit === 'plate'
+                ? portionAmount === 1
+                  ? 'plate'
+                  : 'plates'
+                : portionAmount === 1
+                  ? 'serving'
+                  : 'servings'
+      }`
+    : '';
+
+  const logSelectedFood = () => {
+    if (!selectedFood) return;
     haptic('success');
-    addRecentSearch(query.trim() || item.name);
+    addRecentSearch(query.trim() || selectedFood.name);
     addFood({
-      name: item.name,
+      name: selectedFood.name,
       meal,
-      serving: item.serving,
-      calories,
-      protein: item.protein,
-      carbs: item.carbs,
-      fat,
-      source: item.source,
+      serving: selectedFood.serving ? `${portionLabel} · ${selectedFood.serving}` : portionLabel,
+      calories: portionCalories,
+      protein: portionProtein,
+      carbs: portionCarbs,
+      fat: portionFat,
+      source: selectedFood.source,
     });
-    // Share anything that came from the crowd-sourced tiers so the next
-    // person searching for it finds it instantly.
-    if (item.tier === 'shared' || item.tier === 'live') {
+    if (selectedFood.tier === 'shared' || selectedFood.tier === 'live') {
       void shareDish({
-        name: item.name,
-        servingSize: item.serving,
-        calories,
-        protein: item.protein,
-        carbs: item.carbs,
-        fat,
-        description: item.description,
+        name: selectedFood.name,
+        servingSize: selectedFood.serving,
+        calories: selectedFood.calories,
+        protein: selectedFood.protein,
+        carbs: selectedFood.carbs,
+        fat: selectedFood.fat,
+        description: selectedFood.description,
       });
     }
-    showToast(
-      adjustment.label
-        ? `${item.name} added to ${meal} (${adjustment.label}).`
-        : `${item.name} added to ${meal}.`,
-      'success'
-    );
+    showToast(`${portionLabel} of ${selectedFood.name} added to ${meal}.`, 'success');
+    setSelectedFood(null);
     router.back();
+  };
+
+  const stepPortion = (delta: number) => {
+    haptic('light');
+    setPortionAmount((prev) => {
+      const next = Math.round((prev + delta) * 10) / 10;
+      return Math.max(portionUnit === 'grams' ? 10 : 0.5, Math.min(2000, next));
+    });
   };
 
   const logCustomDish = () => {
@@ -462,6 +571,146 @@ export default function FoodSearchScreen() {
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
+          <View style={styles.portionCard}>
+            <View style={styles.portionHeader}>
+              <View style={styles.portionHeaderText}>
+                <AppText variant="label" tone="muted">
+                  Quantity &amp; unit
+                </AppText>
+                <AppText variant="caption" tone="faint" numberOfLines={1}>
+                  {selectedFood
+                    ? selectedFood.name
+                    : 'Pick a food below, then set your portion'}
+                </AppText>
+              </View>
+              {selectedFood ? (
+                <Pressable
+                  onPress={() => setSelectedFood(null)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Clear selected food"
+                  hitSlop={8}
+                >
+                  <X size={15} color={colors.textMuted} />
+                </Pressable>
+              ) : null}
+            </View>
+
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.unitRow}
+            >
+              {PORTION_UNITS.map((unit) => {
+                const active = unit.key === portionUnit;
+                return (
+                  <Pressable
+                    key={unit.key}
+                    onPress={() => {
+                      haptic('light');
+                      setPortionUnit(unit.key);
+                      setPortionAmount(unit.defaultAmount);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
+                    accessibilityLabel={`Use ${unit.label}`}
+                    style={[styles.unitPill, active && styles.unitPillActive]}
+                  >
+                    <AppText
+                      variant="caption"
+                      tone={active ? 'default' : 'muted'}
+                      style={[styles.unitPillText, active && styles.unitPillTextActive]}
+                    >
+                      {unit.label}
+                    </AppText>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+
+            <View style={styles.stepperRow}>
+              <Pressable
+                onPress={() => stepPortion(-portionDef.step)}
+                accessibilityRole="button"
+                accessibilityLabel="Decrease quantity"
+                style={styles.stepButton}
+              >
+                <Minus size={16} color={colors.text} />
+              </Pressable>
+              <View style={styles.amountWrap}>
+                <TextInput
+                  value={formatAmount(portionAmount)}
+                  onChangeText={(text) => {
+                    const parsed = parseNumber(text);
+                    setPortionAmount(parsed > 0 ? Math.round(parsed * 10) / 10 : 0);
+                  }}
+                  keyboardType="decimal-pad"
+                  inputMode="decimal"
+                  style={styles.amountInput}
+                  selectionColor={colors.accent}
+                  accessibilityLabel="Quantity amount"
+                  maxLength={6}
+                />
+                <AppText variant="caption" tone="faint" style={styles.amountHint}>
+                  {portionDef.hint}
+                </AppText>
+              </View>
+              <Pressable
+                onPress={() => stepPortion(portionDef.step)}
+                accessibilityRole="button"
+                accessibilityLabel="Increase quantity"
+                style={styles.stepButton}
+              >
+                <Plus size={16} color={colors.text} />
+              </Pressable>
+            </View>
+
+            <View style={styles.macroPreview}>
+              <View style={styles.macroPreviewItem}>
+                <AppText variant="h3" style={styles.macroPreviewValue}>
+                  {selectedFood ? portionCalories : 0}
+                </AppText>
+                <AppText variant="caption" tone="faint">
+                  kcal
+                </AppText>
+              </View>
+              <View style={styles.macroPreviewItem}>
+                <AppText variant="small" style={styles.macroPreviewValue}>
+                  {selectedFood ? portionProtein : 0}g
+                </AppText>
+                <AppText variant="caption" tone="faint">
+                  Protein
+                </AppText>
+              </View>
+              <View style={styles.macroPreviewItem}>
+                <AppText variant="small" style={styles.macroPreviewValue}>
+                  {selectedFood ? portionCarbs : 0}g
+                </AppText>
+                <AppText variant="caption" tone="faint">
+                  Carbs
+                </AppText>
+              </View>
+              <View style={styles.macroPreviewItem}>
+                <AppText variant="small" style={styles.macroPreviewValue}>
+                  {selectedFood ? portionFat : 0}g
+                </AppText>
+                <AppText variant="caption" tone="faint">
+                  Fat
+                </AppText>
+              </View>
+            </View>
+
+            <Button
+              label={
+                selectedFood
+                  ? `Log ${portionLabel} to ${meal}`
+                  : 'Select a food to log'
+              }
+              onPress={logSelectedFood}
+              disabled={!selectedFood || portionAmount <= 0}
+              icon={<Plus size={16} color={colors.onAccent} />}
+              size="md"
+            />
+          </View>
           {manualOpen ? (            <View style={styles.manualCard}>
               <View style={styles.manualHeader}>
                 <View style={styles.manualIcon}>
@@ -587,7 +836,7 @@ export default function FoodSearchScreen() {
                     key={item.id}
                     item={item}
                     favorite
-                    onPress={() => logItem(item)}
+                    onPress={() => openPortion(item)}
                     onToggleFavorite={() => toggleFavorite(item)}
                   />
                 ))}
@@ -641,7 +890,7 @@ export default function FoodSearchScreen() {
                   key={item.id}
                   item={item}
                   favorite={favoriteIds.has(item.id)}
-                  onPress={() => logItem(item)}
+                  onPress={() => openPortion(item)}
                   onToggleFavorite={() => toggleFavorite(item)}
                 />
               ))}
@@ -667,7 +916,7 @@ export default function FoodSearchScreen() {
                       key={item.id}
                       item={item}
                       favorite={favoriteIds.has(item.id)}
-                      onPress={() => logItem(item)}
+                      onPress={() => openPortion(item)}
                       onToggleFavorite={() => toggleFavorite(item)}
                     />
                   ))}
@@ -700,7 +949,7 @@ export default function FoodSearchScreen() {
                         key={item.id}
                         item={item}
                         favorite={favoriteIds.has(item.id)}
-                        onPress={() => logItem(item)}
+                        onPress={() => openPortion(item)}
                         onToggleFavorite={() => toggleFavorite(item)}
                       />
                     ))}
@@ -740,7 +989,7 @@ export default function FoodSearchScreen() {
                       key={item.id}
                       item={item}
                       favorite={favoriteIds.has(item.id)}
-                      onPress={() => logItem(item)}
+                      onPress={() => openPortion(item)}
                       onToggleFavorite={() => toggleFavorite(item)}
                     />
                   ))}
@@ -941,6 +1190,79 @@ const styles = StyleSheet.create({
   },
   prepChipText: { fontWeight: '600' },
   prepApplied: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  portionCard: {
+    backgroundColor: colors.card,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.lg,
+    padding: spacing.md,
+    gap: spacing.md,
+  },
+  portionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  portionHeaderText: { flex: 1, gap: 1 },
+  unitRow: { gap: spacing.xs, paddingRight: spacing.md },
+  unitPill: {
+    paddingVertical: 8,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.pill,
+    backgroundColor: colors.cardAlt,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  unitPillActive: {
+    backgroundColor: colors.accent,
+    borderColor: colors.accent,
+  },
+  unitPillText: { fontWeight: '600' },
+  unitPillTextActive: { color: colors.onAccent, fontWeight: '700' },
+  stepperRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+  },
+  stepButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    backgroundColor: colors.cardAlt,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  amountWrap: { flex: 1, alignItems: 'center', gap: 2 },
+  amountInput: {
+    width: '100%',
+    textAlign: 'center',
+    color: colors.text,
+    fontSize: font.h2,
+    fontWeight: '800',
+    backgroundColor: colors.cardAlt,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 12,
+    paddingVertical: spacing.sm,
+    outlineStyle: 'none',
+    fontVariant: ['tabular-nums'],
+  } as never,
+  amountHint: { fontSize: 10 },
+  macroPreview: {
+    flexDirection: 'row',
+    gap: spacing.xs,
+  },
+  macroPreviewItem: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 1,
+    paddingVertical: spacing.sm,
+    borderRadius: radius.sm,
+    backgroundColor: colors.cardAlt,
+  },
+  macroPreviewValue: { fontWeight: '800', fontVariant: ['tabular-nums'] },
   quickCustom: {
     flexDirection: 'row',
     alignItems: 'center',

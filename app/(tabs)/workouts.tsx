@@ -26,6 +26,7 @@ import { Button } from '@/components/Button';
 import { EmptyState } from '@/components/EmptyState';
 import { PlanMissing } from '@/components/PlanMissing';
 import { ExercisePicker } from '@/components/ExercisePicker';
+import { WeeklyPlanBuilder } from '@/components/WeeklyPlanBuilder';
 import { Muscle, PlannedExercise, WorkoutSession } from '@/lib/types';
 import {
   formatDuration,
@@ -47,6 +48,7 @@ export default function WorkoutsScreen() {
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [planDay, setPlanDay] = useState<number | null>(null);
   const [expandedPlanDay, setExpandedPlanDay] = useState<number | null>(null);
+  const [planBuilderOpen, setPlanBuilderOpen] = useState(false);
 
   const plan = data.plan;
   const today = todayIndex();
@@ -119,7 +121,7 @@ export default function WorkoutsScreen() {
 
   const startToday = () => {
     if (!workout || workout.isRest || workout.exercises.length === 0) {
-      begin('Workout', []);
+      setPlanBuilderOpen(true);
       return;
     }
     begin(workout.label, logsFromDay(workout));
@@ -357,9 +359,24 @@ export default function WorkoutsScreen() {
 
       <View style={styles.sectionHeader}>
         <AppText variant="h3">My weekly plan</AppText>
-        <AppText variant="caption" tone="faint">
-          {plannedCount} exercise{plannedCount === 1 ? '' : 's'} planned
-        </AppText>
+        <View style={styles.planHeaderRight}>
+          <AppText variant="caption" tone="faint">
+            {plannedCount} exercise{plannedCount === 1 ? '' : 's'}
+          </AppText>
+          <Pressable
+            onPress={() => {
+              haptic('light');
+              setPlanBuilderOpen(true);
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="Formulate weekly exercise plan"
+            hitSlop={8}
+          >
+            <AppText variant="small" tone="accent" style={styles.planEditAction}>
+              Formulate plan
+            </AppText>
+          </Pressable>
+        </View>
       </View>
 
       <View style={styles.planList}>
@@ -562,6 +579,11 @@ export default function WorkoutsScreen() {
           showToast(`${name} added to ${plan.workoutDays[planDay]?.day}.`, 'success');
           setPlanDay(null);
         }}
+      />
+
+      <WeeklyPlanBuilder
+        visible={planBuilderOpen}
+        onClose={() => setPlanBuilderOpen(false)}
       />
     </Screen>
   );
@@ -832,6 +854,8 @@ const styles = StyleSheet.create({
     marginTop: spacing.xxl,
     marginBottom: spacing.md,
   },
+  planHeaderRight: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  planEditAction: { fontWeight: '700' },
   planList: { gap: spacing.sm },
   planCard: {
     backgroundColor: colors.card,

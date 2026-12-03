@@ -85,6 +85,7 @@ interface AppContextValue {
   setUnit: (unit: Unit) => void;
   setHeightUnit: (unit: HeightUnit) => void;
   updatePlanDay: (dayIndex: number, updater: (day: WorkoutDay) => WorkoutDay) => void;
+  replaceWorkoutDays: (days: WorkoutDay[]) => void;
   toggleFavorite: (item: FoodItem) => void;
   addRecentSearch: (term: string) => void;
   logPlannedMeal: (meal: PlannedMeal) => FoodEntry;
@@ -307,6 +308,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [updateData]
   );
 
+  const replaceWorkoutDays = useCallback(
+    (days: WorkoutDay[]) => {
+      updateData((prev) => {
+        if (!prev.plan) return prev;
+        return { ...prev, plan: { ...prev.plan, workoutDays: days } };
+      });
+    },
+    [updateData]
+  );
+
   const toggleFavorite = useCallback(
     (item: FoodItem) => {
       updateData((prev) => {
@@ -489,6 +500,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setUnit,
       setHeightUnit,
       updatePlanDay,
+      replaceWorkoutDays,
       toggleFavorite,
       addRecentSearch,
       logPlannedMeal,
@@ -517,6 +529,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setUnit,
       setHeightUnit,
       updatePlanDay,
+      replaceWorkoutDays,
       toggleFavorite,
       addRecentSearch,
       logPlannedMeal,

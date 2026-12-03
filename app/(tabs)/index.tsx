@@ -27,6 +27,7 @@ import { Card } from '@/components/Card';
 import { Screen } from '@/components/Screen';
 import { Skeleton } from '@/components/Skeleton';
 import { PlanMissing } from '@/components/PlanMissing';
+import { WeeklyPlanBuilder } from '@/components/WeeklyPlanBuilder';
 import { ExerciseLog, MealType, WorkoutDay } from '@/lib/types';
 import { formatNumber, todayIndex, uid, friendlyDate, dateKey } from '@/lib/utils';
 import { haptic } from '@/lib/haptics';
@@ -74,6 +75,7 @@ function estimateMinutes(day: WorkoutDay): number {
 export default function PlanScreen() {
   const { data, session, startWorkout, logPlannedMeal, showToast, ready } = useApp();
   const [expanded, setExpanded] = useState<number | null>(todayIndex());
+  const [planBuilderOpen, setPlanBuilderOpen] = useState(false);
 
   const today = todayIndex();
   const profile = data.profile;
@@ -110,7 +112,7 @@ export default function PlanScreen() {
       return;
     }
     if (!workout || workout.isRest || workout.exercises.length === 0) {
-      router.navigate('/workouts');
+      setPlanBuilderOpen(true);
       return;
     }
     const exercises: ExerciseLog[] = workout.exercises.map((ex) => ({
@@ -448,8 +450,11 @@ export default function PlanScreen() {
 
       <SectionHeader
         title="This week"
-        action="View logs"
-        onAction={() => router.navigate('/workouts')}
+        action="Formulate plan"
+        onAction={() => {
+          haptic('light');
+          setPlanBuilderOpen(true);
+        }}
       />
       <View style={styles.weekList}>
         {plan.workoutDays.map((day) => {
@@ -549,6 +554,11 @@ export default function PlanScreen() {
         </View>
         <ArrowRight size={16} color={colors.textFaint} />
       </Pressable>
+
+      <WeeklyPlanBuilder
+        visible={planBuilderOpen}
+        onClose={() => setPlanBuilderOpen(false)}
+      />
     </Screen>
   );
 }
