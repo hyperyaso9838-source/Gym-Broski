@@ -94,3 +94,48 @@ create policy "shared_exercises_update"
   to anon, authenticated
   using (true)
   with check (true);
+
+-- ---------------------------------------------------------------------------
+-- user_profiles — per-user cloud sync of the full app state
+--
+-- One row per Supabase auth user. `profile_data` holds the entire UserData
+-- object (profile, plan, food logs, workout history, favourites…) as JSON so a
+-- fresh install can restore everything in a single fetch.
+--
+-- Rows are protected by RLS: a user can only read and write their own row,
+-- matched against the JWT via auth.uid() = user_id.
+-- ---------------------------------------------------------------------------
+create table if not exists public.user_profiles (
+  user_id      uuid        primary key references auth.users (id) on delete cascade,
+  email        text        not null default '',
+  profile_data jsonb       not null default '{}'::jsonb,
+  updated_at   timestamptz not null default now()
+);
+
+-- Grants: RLS controls *which rows*, GRANTs control *table access*.
+-- Tables created from the SQL editor are owned by `postgres` and do not
+-- automatically grant the API roles, so this is required for the app to sync.
+grant usage on schema public to authenticated;
+grant select, insert, update on public.user_profiles to authenticated;
+
+alter table public.user_profiles enable row level security;
+
+drop policy if exists "user_profiles_select" on public.user_profiles;
+drop policy if exists "user_profiles_insert" on public.user_profiles;
+drop policy if exists "user_profiles_update" on public.user_profiles;
+
+create policy "user_profiles_select"
+  on public.user_profiles for select
+  to authenticated
+  using (auth.uid() = user_id);
+
+create policy "user_profiles_insert"
+  on public.user_profiles for insert
+  to authenticated
+  with check (auth.uid() = user_id);
+
+create policy "user_profiles_update"
+  on public.user_profiles for update
+  to authenticated
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);

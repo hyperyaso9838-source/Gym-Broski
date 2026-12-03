@@ -21,11 +21,16 @@ import {
   DEMO_EMAIL,
   DEMO_NAME,
   ensureDemoUser,
-  signIn as signInLocal,
-  signUp as signUpLocal,
   toSessionUser,
 } from './auth';
 import { createDemoData } from './demo';
+import {
+  sessionName,
+  supabaseRefresh,
+  supabaseSignIn,
+  supabaseSignUp,
+} from './supabaseAuth';
+import { fetchUserState, saveUserState } from './userCloud';
 import { buildPlan } from './nutrition';
 import {
   ExerciseLog,
@@ -70,12 +75,17 @@ interface AppContextValue {
   data: UserData;
   toast: ToastState | null;
   showToast: (message: string, tone?: ToastTone) => void;
-  signIn: (email: string, password: string) => Promise<{ ok: boolean; error?: string; hasProfile?: boolean }>;
+  signIn: (email: string, password: string) => Promise<{
+    ok: boolean;
+    error?: string;
+    hasProfile?: boolean;
+    needsConfirmation?: boolean;
+  }>;
   signUp: (
     name: string,
     email: string,
     password: string
-  ) => Promise<{ ok: boolean; error?: string; hasProfile?: boolean }>;
+  ) => Promise<{ ok: boolean; error?: string; hasProfile?: boolean; needsConfirmation?: boolean }>;
   enterDemo: () => Promise<void>;
   signOut: () => Promise<void>;
   saveProfile: (profile: Profile) => void;
@@ -113,18 +123,43 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [toast, setToast] = useState<ToastState | null>(null);
   const sessionRef = useRef<SessionUser | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const syncTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSync = useRef<UserData | null>(null);
 
   useEffect(() => {
     let mounted = true;
     (async () => {
-      const stored = await loadSession();
+      let stored = await loadSession();
       if (stored) {
-        sessionRef.current = stored;
         let userData = await loadUserData(stored.userId);
         if (stored.isDemo && !userData.profile) {
           userData = createDemoData();
           await saveUserData(stored.userId, userData);
         }
+
+        // A real account with no local profile means this is a fresh install
+        // or a cleared cache — restore the full state from the cloud.
+        if (!stored.isDemo && !userData.profile && stored.accessToken) {
+          let remote = await fetchUserState(stored.userId, stored.accessToken);
+          if (remote.unauthorized && stored.refreshToken) {
+            const refreshed = await supabaseRefresh(stored.refreshToken);
+            if (refreshed) {
+              stored = {
+                ...stored,
+                accessToken: refreshed.access_token,
+                refreshToken: refreshed.refresh_token ?? stored.refreshToken,
+              };
+              await saveSession(stored);
+              remote = await fetchUserState(stored.userId, stored.accessToken);
+            }
+          }
+          if (remote.data?.profile) {
+            userData = { ...emptyUserData, ...remote.data };
+            await saveUserData(stored.userId, userData);
+          }
+        }
+
+        sessionRef.current = stored;
         if (mounted) {
           setSession(stored);
           setData(userData);
@@ -140,8 +175,58 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   useEffect(
     () => () => {
       if (toastTimer.current) clearTimeout(toastTimer.current);
+      if (syncTimer.current) clearTimeout(syncTimer.current);
     },
     []
+  );
+
+  /** Pushes the pending snapshot to Supabase, refreshing the token if needed. */
+  const flushCloudSync = useCallback(async () => {
+    const current = sessionRef.current;
+    const snapshot = pendingSync.current;
+    pendingSync.current = null;
+    if (!current || current.isDemo || !current.accessToken || !snapshot) return;
+
+    let status = await saveUserState(
+      current.userId,
+      current.email,
+      snapshot,
+      current.accessToken
+    );
+
+    if (status === 'unauthorized' && current.refreshToken) {
+      const refreshed = await supabaseRefresh(current.refreshToken);
+      if (refreshed) {
+        const nextSession: SessionUser = {
+          ...current,
+          accessToken: refreshed.access_token,
+          refreshToken: refreshed.refresh_token ?? current.refreshToken,
+        };
+        sessionRef.current = nextSession;
+        setSession(nextSession);
+        await saveSession(nextSession);
+        await saveUserState(
+          nextSession.userId,
+          nextSession.email,
+          snapshot,
+          nextSession.accessToken
+        );
+      }
+    }
+  }, []);
+
+  /** Debounced cloud save — batches bursts of updates into one request. */
+  const scheduleCloudSync = useCallback(
+    (next: UserData) => {
+      const current = sessionRef.current;
+      if (!current || current.isDemo || !current.accessToken) return;
+      pendingSync.current = next;
+      if (syncTimer.current) clearTimeout(syncTimer.current);
+      syncTimer.current = setTimeout(() => {
+        void flushCloudSync();
+      }, 1000);
+    },
+    [flushCloudSync]
   );
 
   const showToast = useCallback((message: string, tone: ToastTone = 'info') => {
@@ -161,16 +246,49 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const next = updater(prev);
       const current = sessionRef.current;
       if (current) void saveUserData(current.userId, next);
+      scheduleCloudSync(next);
       return next;
     });
-  }, []);
+  }, [scheduleCloudSync]);
 
   const signIn = useCallback(
     async (email: string, password: string) => {
-      const result = await signInLocal(email, password);
-      if (!result.ok || !result.user) return { ok: false, error: result.error };
-      const nextSession = toSessionUser(result.user);
-      const userData = await loadUserData(nextSession.userId);
+      const result = await supabaseSignIn(email, password);
+      if (!result.ok || !result.session) {
+        return { ok: false, error: result.error ?? 'Sign in failed.' };
+      }
+      const su = result.session;
+      const nextSession: SessionUser = {
+        userId: su.user.id,
+        name: sessionName(su.user),
+        email: su.user.email,
+        isDemo: false,
+        accessToken: su.access_token,
+        refreshToken: su.refresh_token,
+      };
+
+      let userData = await loadUserData(nextSession.userId);
+
+      // Fresh install / new phone: restore the full state from the cloud.
+      if (!userData.profile) {
+        const remote = await fetchUserState(nextSession.userId, nextSession.accessToken);
+        if (remote.unauthorized && nextSession.refreshToken) {
+          const refreshed = await supabaseRefresh(nextSession.refreshToken);
+          if (refreshed) {
+            nextSession.accessToken = refreshed.access_token;
+            nextSession.refreshToken = refreshed.refresh_token ?? nextSession.refreshToken;
+            const retry = await fetchUserState(nextSession.userId, nextSession.accessToken);
+            if (retry.data?.profile) {
+              userData = { ...emptyUserData, ...retry.data };
+              await saveUserData(nextSession.userId, userData);
+            }
+          }
+        } else if (remote.data?.profile) {
+          userData = { ...emptyUserData, ...remote.data };
+          await saveUserData(nextSession.userId, userData);
+        }
+      }
+
       sessionRef.current = nextSession;
       setSession(nextSession);
       setData(userData);
@@ -182,9 +300,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const signUp = useCallback(
     async (name: string, email: string, password: string) => {
-      const result = await signUpLocal(name, email, password);
-      if (!result.ok || !result.user) return { ok: false, error: result.error };
-      const nextSession = toSessionUser(result.user);
+      const result = await supabaseSignUp(name, email, password);
+      if (!result.ok) return { ok: false, error: result.error };
+      if (!result.session) {
+        // Supabase requires email confirmation before the first sign in.
+        return { ok: true, hasProfile: false, needsConfirmation: true };
+      }
+      const su = result.session;
+      const nextSession: SessionUser = {
+        userId: su.user.id,
+        name: sessionName(su.user) || name.trim(),
+        email: su.user.email,
+        isDemo: false,
+        accessToken: su.access_token,
+        refreshToken: su.refresh_token,
+      };
       const fresh: UserData = { ...emptyUserData };
       sessionRef.current = nextSession;
       setSession(nextSession);
@@ -211,6 +341,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signOut = useCallback(async () => {
+    if (syncTimer.current) clearTimeout(syncTimer.current);
+    pendingSync.current = null;
     await applySession(null);
     setData(emptyUserData);
     showToast('Signed out. See you soon.', 'info');

@@ -63,6 +63,26 @@ test('row level security is on with anon read and write policies', () => {
   expect(schema).toContain('to anon, authenticated');
 });
 
+test('the user_profiles table stores the full state blob per user', () => {
+  expect(columnsOf('user_profiles')).toEqual([
+    'user_id',
+    'email',
+    'profile_data',
+    'updated_at',
+  ]);
+});
+
+test('user_profiles grants and owner-scoped policies are provisioned', () => {
+  expect(schema).toContain('grant usage on schema public to authenticated');
+  expect(schema).toContain(
+    'grant select, insert, update on public.user_profiles to authenticated'
+  );
+  for (const policy of ['select', 'insert', 'update']) {
+    expect(schema).toContain(`"user_profiles_${policy}"`);
+  }
+  expect(schema).toContain('auth.uid() = user_id');
+});
+
 test('normalisation matches what the database expects', () => {
   expect(normalizeSharedName('Paneer  Tikka!')).toBe('paneer tikka');
   expect(normalizeSharedName('Litti Chokha')).toBe('litti chokha');

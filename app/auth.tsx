@@ -17,6 +17,7 @@ import { AppText } from '@/components/AppText';
 import { Button } from '@/components/Button';
 import { Input } from '@/components/Input';
 import { Segmented } from '@/components/Segmented';
+import { ForgotPasswordModal } from '@/components/ForgotPasswordModal';
 import { haptic } from '@/lib/haptics';
 
 type Mode = 'signin' | 'signup';
@@ -31,6 +32,8 @@ export default function AuthScreen() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [demoLoading, setDemoLoading] = useState(false);
+  const [forgotOpen, setForgotOpen] = useState(false);
+  const [notice, setNotice] = useState('');
 
   const switchMode = (next: Mode) => {
     setMode(next);
@@ -48,6 +51,14 @@ export default function AuthScreen() {
       if (!result.ok) {
         setError(result.error ?? 'Something went wrong. Try again.');
         haptic('error');
+        return;
+      }
+      if (result.needsConfirmation) {
+        haptic('success');
+        setNotice(
+          `Almost there! Check ${email.trim()} for a confirmation email from Supabase, then come back and log in.`
+        );
+        setMode('signin');
         return;
       }
       haptic('success');
@@ -161,7 +172,31 @@ export default function AuthScreen() {
                     </Pressable>
                   }
                 />
+                {mode === 'signin' ? (
+                  <Pressable
+                    onPress={() => {
+                      setNotice('');
+                      setForgotOpen(true);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel="Forgot password?"
+                    style={styles.forgotLink}
+                    hitSlop={8}
+                  >
+                    <AppText variant="caption" tone="accent" style={styles.forgotText}>
+                      Forgot Password?
+                    </AppText>
+                  </Pressable>
+                ) : null}
               </View>
+
+              {notice ? (
+                <View style={styles.noticeBox} accessibilityRole="alert">
+                  <AppText variant="small" tone="accent" style={styles.noticeText}>
+                    {notice}
+                  </AppText>
+                </View>
+              ) : null}
 
               {error ? (
                 <View style={styles.errorBox} accessibilityRole="alert">
@@ -180,7 +215,7 @@ export default function AuthScreen() {
               <AppText variant="caption" tone="faint" style={styles.terms}>
                 {mode === 'signin'
                   ? 'New here? Create an account and build your plan in under a minute.'
-                  : 'We use your stats only to generate your plan. Data stays on this device.'}
+                  : 'Your plan, meals, and workouts sync securely to your account so they follow you to any device.'}
               </AppText>
             </View>
 
@@ -206,6 +241,16 @@ export default function AuthScreen() {
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
+
+      <ForgotPasswordModal
+        visible={forgotOpen}
+        initialEmail={email}
+        onClose={() => setForgotOpen(false)}
+        onEmailChanged={(next) => {
+          setEmail(next);
+          setError('');
+        }}
+      />
     </SafeAreaView>
   );
 }
@@ -250,6 +295,17 @@ const styles = StyleSheet.create({
     gap: spacing.lg,
   },
   fields: { gap: spacing.lg },
+  forgotLink: { alignSelf: 'flex-end', marginTop: -spacing.xs },
+  forgotText: { fontWeight: '700' },
+  noticeBox: {
+    backgroundColor: colors.accentSoft,
+    borderRadius: radius.sm,
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.md,
+    borderWidth: 1,
+    borderColor: 'rgba(255,107,0,0.3)',
+  },
+  noticeText: { lineHeight: 17 },
   errorBox: {
     backgroundColor: colors.dangerSoft,
     borderRadius: radius.sm,

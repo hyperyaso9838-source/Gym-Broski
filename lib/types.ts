@@ -200,6 +200,10 @@ export interface SessionUser {
   name: string;
   email: string;
   isDemo: boolean;
+  /** Supabase access token — absent for demo/local sessions. */
+  accessToken?: string;
+  /** Supabase refresh token, used to renew an expired access token. */
+  refreshToken?: string;
 }
 
 export interface UserData {
