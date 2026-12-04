@@ -1,6 +1,7 @@
 import Constants from 'expo-constants';
+import { version as packageVersion } from '../package.json';
 
-const DEFAULT_REPO = 'forge-fitness/forge';
+const DEFAULT_REPO = 'hyperyaso9838-source/Gym-Broski';
 
 function repoCandidates(): string[] {
   const configured = Constants.expoConfig?.extra?.githubRepo as string | undefined;
@@ -35,11 +36,12 @@ function compareVersions(a: string, b: string): number {
 }
 
 export function currentVersion(): string {
-  const version =
-    (Constants.expoConfig?.version as string | undefined) ??
-    (Constants.expoConfig?.extra?.version as string | undefined) ??
-    '1.0.0';
-  return version;
+  // `Constants.expoConfig` can be undefined in standalone EAS/APK builds, so
+  // the bundled package.json version is the source of truth. Fall back to the
+  // Expo config and finally a hard-coded default.
+  const bundled = typeof packageVersion === 'string' ? packageVersion.trim() : '';
+  const configVersion = Constants.expoConfig?.version as string | undefined;
+  return bundled || configVersion || '1.0.2';
 }
 
 async function fetchLatestRelease(repo: string): Promise<Record<string, unknown> | null> {
@@ -51,8 +53,9 @@ async function fetchLatestRelease(repo: string): Promise<Record<string, unknown>
       {
         headers: {
           Accept: 'application/vnd.github+json',
-          'User-Agent': 'forge-fitness-app',
+          'User-Agent': 'Gym-Broski-App',
         },
+        cache: 'no-store',
         signal: controller.signal,
       }
     );
