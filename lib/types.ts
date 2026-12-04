@@ -66,6 +66,14 @@ export interface Macros {
   fat: number;
 }
 
+/** User-edited daily calorie + macro goals that override the calculated plan. */
+export interface DailyTargets {
+  calorieTarget: number;
+  protein: number;
+  carbs: number;
+  fat: number;
+}
+
 export interface PlannedExercise {
   id: string;
   name: string;

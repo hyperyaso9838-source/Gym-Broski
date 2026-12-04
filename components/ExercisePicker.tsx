@@ -558,7 +558,8 @@ const styles = StyleSheet.create({
   },
   filterChip: {
     paddingVertical: 7,
-    paddingHorizontal: 13,
+    paddingHorizontal: 14,
+    flexShrink: 0,
     borderRadius: radius.pill,
     backgroundColor: colors.card,
     borderWidth: 1,

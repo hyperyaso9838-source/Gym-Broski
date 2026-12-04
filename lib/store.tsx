@@ -33,6 +33,7 @@ import {
 import { fetchUserState, saveUserState } from './userCloud';
 import { buildPlan } from './nutrition';
 import {
+  DailyTargets,
   ExerciseLog,
   FoodEntry,
   FoodItem,
@@ -89,6 +90,7 @@ interface AppContextValue {
   enterDemo: () => Promise<void>;
   signOut: () => Promise<void>;
   saveProfile: (profile: Profile) => void;
+  setDailyTargets: (targets: DailyTargets) => void;
   addFood: (input: NewFoodInput) => FoodEntry;
   removeFood: (id: string) => void;
   addWater: (delta: number) => void;
@@ -372,6 +374,39 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [showToast, updateData]
   );
 
+  /**
+   * Applies user-edited daily calorie/macro goals. Only the targets change —
+   * the rest of the plan (workouts, meals) is untouched. Persisted through
+   * `updateData`, which writes to AsyncStorage and schedules the cloud sync.
+   */
+  const setDailyTargets = useCallback(
+    (targets: DailyTargets) => {
+      const safe: DailyTargets = {
+        calorieTarget: Math.round(targets.calorieTarget),
+        protein: Math.round(targets.protein),
+        carbs: Math.round(targets.carbs),
+        fat: Math.round(targets.fat),
+      };
+      updateData((prev) => {
+        if (!prev.plan) return prev;
+        return {
+          ...prev,
+          plan: {
+            ...prev.plan,
+            calorieTarget: safe.calorieTarget,
+            macros: {
+              protein: safe.protein,
+              carbs: safe.carbs,
+              fat: safe.fat,
+            },
+          },
+        };
+      });
+      showToast('Daily targets updated.', 'success');
+    },
+    [showToast, updateData]
+  );
+
   const addFood = useCallback(
     (input: NewFoodInput): FoodEntry => {
       const entry: FoodEntry = {
@@ -626,6 +661,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       enterDemo,
       signOut,
       saveProfile,
+      setDailyTargets,
       addFood,
       removeFood,
       addWater,
@@ -655,6 +691,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       enterDemo,
       signOut,
       saveProfile,
+      setDailyTargets,
       addFood,
       removeFood,
       addWater,

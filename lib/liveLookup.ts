@@ -11,11 +11,12 @@ import { loadJSON, saveJSON } from './storage';
  */
 
 /**
- * The key is embedded directly in the bundle rather than read from
- * `process.env`, because `EXPO_PUBLIC_*` variables are stripped from
- * standalone APK exports and the lookup would silently break.
+ * The Gemini key lives in a git-ignored `.env` as
+ * `EXPO_PUBLIC_GEMINI_API_KEY`. Expo inlines `EXPO_PUBLIC_*` values into the
+ * JS bundle at build time (dev, export and EAS builds alike), so it still
+ * ships in standalone APKs while never being committed to source control.
  */
-const GEMINI_API_KEY = 'AQ.Ab8RN6KJ0jOsSl41scl-npZraK_Z5SREipMgb5n632QofNrtWw';
+const GEMINI_API_KEY = (process.env.EXPO_PUBLIC_GEMINI_API_KEY ?? '').trim();
 
 const GEMINI_MODEL = 'gemini-2.0-flash';
 const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
@@ -216,6 +217,12 @@ async function geminiErrorMessage(response: Response): Promise<string> {
  * network error, invalid key or a malformed reply, so the UI can display it.
  */
 async function geminiJson(prompt: string): Promise<unknown> {
+  if (!GEMINI_API_KEY) {
+    throw new LiveLookupError(
+      'Google AI is not configured. Add EXPO_PUBLIC_GEMINI_API_KEY to your .env and rebuild.'
+    );
+  }
+
   let response: Response;
   try {
     response = await fetchWithTimeout(GEMINI_URL, {

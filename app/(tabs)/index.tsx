@@ -27,6 +27,7 @@ import { Screen } from '@/components/Screen';
 import { Skeleton } from '@/components/Skeleton';
 import { PlanMissing } from '@/components/PlanMissing';
 import { WeeklyPlanBuilder } from '@/components/WeeklyPlanBuilder';
+import { EditTargetsModal } from '@/components/EditTargetsModal';
 import { ExerciseLog, MealType, WorkoutDay } from '@/lib/types';
 import { formatNumber, todayIndex, uid, friendlyDate, dateKey } from '@/lib/utils';
 import { haptic } from '@/lib/haptics';
@@ -64,9 +65,11 @@ function estimateMinutes(day: WorkoutDay): number {
 }
 
 export default function PlanScreen() {
-  const { data, session, startWorkout, logPlannedMeal, showToast, ready } = useApp();
+  const { data, session, startWorkout, logPlannedMeal, showToast, ready, setDailyTargets } =
+    useApp();
   const [expanded, setExpanded] = useState<number | null>(todayIndex());
   const [planBuilderOpen, setPlanBuilderOpen] = useState(false);
+  const [targetsOpen, setTargetsOpen] = useState(false);
 
   const today = todayIndex();
   const profile = data.profile;
@@ -283,7 +286,10 @@ export default function PlanScreen() {
         action="Edit plan"
         onAction={() => router.push({ pathname: '/onboarding', params: { edit: '1' } })}
         secondaryAction="Change values"
-        onSecondaryAction={() => router.push({ pathname: '/onboarding', params: { edit: '1' } })}
+        onSecondaryAction={() => {
+          haptic('light');
+          setTargetsOpen(true);
+        }}
       />
       <Card style={styles.targetsCard}>
         <View style={styles.calorieRow}>
@@ -523,6 +529,17 @@ export default function PlanScreen() {
         </View>
         <ArrowRight size={16} color={colors.textFaint} />
       </Pressable>
+
+      <EditTargetsModal
+        visible={targetsOpen}
+        profile={profile}
+        plan={plan}
+        onClose={() => setTargetsOpen(false)}
+        onSave={(targets) => {
+          setDailyTargets(targets);
+          setTargetsOpen(false);
+        }}
+      />
 
       <WeeklyPlanBuilder
         visible={planBuilderOpen}

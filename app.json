@@ -2,7 +2,7 @@
   "expo": {
     "name": "Gym Broski",
     "slug": "ideavo-expo",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "myapp",
@@ -12,16 +12,17 @@
       "supportsTablet": true
     },
     "android": {
+      "versionCode": 3,
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
-        "backgroundColor": "#0B0F14"
+        "backgroundColor": "#0D1117"
       }
     },
     "web": {
       "bundler": "metro",
       "output": "single",
       "favicon": "./assets/images/favicon.png",
-      "themeColor": "#0B0F14"
+      "themeColor": "#0D1117"
     },
     "plugins": [
       "expo-router",
@@ -33,14 +34,14 @@
           "image": "./assets/images/splash-icon.png",
           "imageWidth": 220,
           "resizeMode": "contain",
-          "backgroundColor": "#0B0F14"
+          "backgroundColor": "#0D1117"
         }
       ]
     ],
     "experiments": {
       "typedRoutes": true
     },
-    "backgroundColor": "#0B0F14",
+    "backgroundColor": "#0D1117",
     "extra": {
       "githubRepo": "forge-fitness/forge"
     }

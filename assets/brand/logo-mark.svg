@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Barbell silhouette (white) -->
+    <g stroke="#FFFFFF">
+      <line x1="9" y1="32" x2="55" y2="32" stroke-width="5" />
+      <line x1="7.5" y1="23.5" x2="7.5" y2="40.5" stroke-width="7" />
+      <line x1="56.5" y1="23.5" x2="56.5" y2="40.5" stroke-width="7" />
+    </g>
+
+    <!-- Letter underlay: dark keyline so the glyphs separate from the bar -->
+    <g stroke="#0D1117" stroke-width="8.5">
+      <path d="M27.1 24.7 A9.5 9.5 0 1 0 27.1 39.3" />
+      <path d="M20 32 H29" />
+      <path d="M35 19 H41.5 A6.5 6.5 0 0 1 41.5 32 H35" />
+      <path d="M35 32 H42 A6.5 6.5 0 0 1 42 45 H35" />
+      <path d="M35 19 V45" />
+    </g>
+
+    <!-- Letters (electric orange) -->
+    <g stroke="#FF6B00" stroke-width="5">
+      <path d="M27.1 24.7 A9.5 9.5 0 1 0 27.1 39.3" />
+      <path d="M20 32 H29" />
+      <path d="M35 19 H41.5 A6.5 6.5 0 0 1 41.5 32 H35" />
+      <path d="M35 32 H42 A6.5 6.5 0 0 1 42 45 H35" />
+      <path d="M35 19 V45" />
+    </g>
+  </g>
+</svg>
