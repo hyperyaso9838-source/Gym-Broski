@@ -1,10 +1,10 @@
 import React from 'react';
 import { Linking, Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
-import { Download, Sparkles, X } from 'lucide-react-native';
+import { ArrowRight, Download, Sparkles, X } from 'lucide-react-native';
 import { colors, radius, spacing } from '@/lib/theme';
 import { AppText } from './AppText';
 import { Button } from './Button';
-import { UpdateInfo } from '@/lib/update';
+import { UpdateInfo, currentVersion } from '@/lib/update';
 
 interface Props {
   update: UpdateInfo | null;
@@ -36,7 +36,7 @@ export function UpdatePopup({ update, onDismiss }: Props) {
             <View style={styles.badge}>
               <Sparkles size={13} color={colors.accent} />
               <AppText variant="caption" tone="accent" style={styles.badgeText}>
-                v{update.version}
+                Update ready
               </AppText>
             </View>
             <Pressable
@@ -51,11 +51,28 @@ export function UpdatePopup({ update, onDismiss }: Props) {
           </View>
 
           <AppText variant="h2" style={styles.title}>
-            Update available
+            A new version is here
           </AppText>
-          <AppText variant="small" tone="muted" style={styles.subtitle}>
-            A newer version of Gym Broski is ready to install.
-          </AppText>
+
+          <View style={styles.versionRow}>
+            <View style={styles.versionPill}>
+              <AppText variant="caption" tone="faint" style={styles.versionLabel}>
+                Installed
+              </AppText>
+              <AppText variant="small" style={styles.versionValue}>
+                v{currentVersion()}
+              </AppText>
+            </View>
+            <ArrowRight size={16} color={colors.accent} />
+            <View style={[styles.versionPill, styles.versionPillNew]}>
+              <AppText variant="caption" tone="accent" style={styles.versionLabel}>
+                New
+              </AppText>
+              <AppText variant="small" tone="accent" style={styles.versionValue}>
+                v{update.version}
+              </AppText>
+            </View>
+          </View>
 
           <ScrollView style={styles.notes} contentContainerStyle={styles.notesInner}>
             <AppText variant="small" tone="muted" style={styles.notesText}>
@@ -64,7 +81,7 @@ export function UpdatePopup({ update, onDismiss }: Props) {
           </ScrollView>
 
           <Button
-            label="Update now"
+            label="Update Now"
             onPress={openDownload}
             size="lg"
             icon={<Download size={17} color={colors.onAccent} />}
@@ -88,7 +105,7 @@ export function UpdatePopup({ update, onDismiss }: Props) {
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: colors.overlay,
+    backgroundColor: 'rgba(0,0,0,0.78)',
     alignItems: 'center',
     justifyContent: 'center',
     padding: spacing.xl,
@@ -96,7 +113,7 @@ const styles = StyleSheet.create({
   card: {
     width: '100%',
     maxWidth: 420,
-    backgroundColor: colors.bgSoft,
+    backgroundColor: '#0D1117',
     borderRadius: radius.xl,
     borderWidth: 1,
     borderColor: colors.border,
@@ -128,10 +145,30 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   title: { marginTop: spacing.xs },
-  subtitle: { lineHeight: 19 },
+  versionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    marginTop: spacing.xs,
+  },
+  versionPill: {
+    flex: 1,
+    backgroundColor: '#161B22',
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    paddingVertical: spacing.sm,
+    paddingHorizontal: spacing.md,
+    gap: 2,
+  },
+  versionPillNew: {
+    borderColor: 'rgba(255,107,0,0.45)',
+  },
+  versionLabel: { fontSize: 10, fontWeight: '700', letterSpacing: 0.6 },
+  versionValue: { fontWeight: '800' },
   notes: {
     maxHeight: 220,
-    backgroundColor: colors.card,
+    backgroundColor: '#161B22',
     borderRadius: radius.md,
     borderWidth: 1,
     borderColor: colors.border,

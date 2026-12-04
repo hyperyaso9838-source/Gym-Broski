@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import {
@@ -7,6 +7,7 @@ import {
   ArrowRight,
   LogOut,
   Pencil,
+  RefreshCw,
   RotateCcw,
   Scale,
   ShieldCheck,
@@ -31,12 +32,15 @@ import {
   formatNumber,
 } from '@/lib/utils';
 import { haptic } from '@/lib/haptics';
-import { currentVersion } from '@/lib/update';
+import { currentVersion, checkForUpdateDetailed, UpdateInfo } from '@/lib/update';
+import { UpdatePopup } from '@/components/UpdatePopup';
 
 export default function ProfileScreen() {
   const { data, session, setUnit, setHeightUnit, signOut, resetDemo, updateWeight } = useApp();
   const [confirmSignOut, setConfirmSignOut] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [update, setUpdate] = useState<UpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [weightInput, setWeightInput] = useState(
     data.profile
       ? String(round(data.unit === 'lb' ? kgToLb(data.profile.weightKg) : data.profile.weightKg, 1))
@@ -82,6 +86,27 @@ export default function ProfileScreen() {
     haptic('light');
     if (!Number.isFinite(value) || value <= 0) return;
     updateWeight(data.unit === 'lb' ? lbToKg(value) : value);
+  };
+
+  const checkUpdates = async () => {
+    if (checkingUpdate) return;
+    haptic('light');
+    setCheckingUpdate(true);
+    try {
+      const result = await checkForUpdateDetailed({ ignoreDismissed: true });
+      if (result.update) {
+        setUpdate(result.update);
+      } else if (result.error) {
+        Alert.alert('Update check failed', result.error);
+      } else {
+        Alert.alert(
+          'You are on the latest version',
+          `Gym Broski v${result.currentVersion} is up to date.`
+        );
+      }
+    } finally {
+      setCheckingUpdate(false);
+    }
   };
 
   return (
@@ -317,6 +342,37 @@ export default function ProfileScreen() {
 
         <View style={styles.sectionLabel}>
           <AppText variant="label" tone="muted">
+            App
+          </AppText>
+        </View>
+
+        <Pressable
+          onPress={checkUpdates}
+          disabled={checkingUpdate}
+          accessibilityRole="button"
+          accessibilityLabel="Check for updates"
+          style={styles.editRow}
+        >
+          <View style={styles.editIcon}>
+            <RefreshCw size={17} color={colors.accent} />
+          </View>
+          <View style={styles.editText}>
+            <AppText variant="body" style={styles.editTitle}>
+              Check for Updates
+            </AppText>
+            <AppText variant="caption" tone="faint">
+              Installed version v{currentVersion()}
+            </AppText>
+          </View>
+          {checkingUpdate ? (
+            <ActivityIndicator size="small" color={colors.accent} />
+          ) : (
+            <ArrowRight size={17} color={colors.textFaint} />
+          )}
+        </Pressable>
+
+        <View style={styles.sectionLabel}>
+          <AppText variant="label" tone="muted">
             Data & account
           </AppText>
         </View>
@@ -417,6 +473,7 @@ export default function ProfileScreen() {
           </View>
         </View>
       </ScrollView>
+      <UpdatePopup update={update} onDismiss={() => setUpdate(null)} />
     </SafeAreaView>
   );
 }

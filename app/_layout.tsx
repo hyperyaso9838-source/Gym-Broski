@@ -6,6 +6,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { useFrameworkReady } from '@/hooks/useFrameworkReady';
 import { AppProvider } from '@/lib/store';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
+import { UpdateGate } from '@/components/UpdateGate';
 import { colors } from '@/lib/theme';
 
 export default function RootLayout() {
@@ -41,6 +42,7 @@ export default function RootLayout() {
               <Stack.Screen name="profile" options={{ animation: 'slide_from_right' }} />
               <Stack.Screen name="+not-found" />
             </Stack>
+            <UpdateGate />
           </AppProvider>
         </ErrorBoundary>
       </SafeAreaProvider>
