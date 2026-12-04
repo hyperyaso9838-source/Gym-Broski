@@ -32,12 +32,16 @@ export interface UpdateCheckOptions {
   ignoreDismissed?: boolean;
 }
 
-/** Strips whitespace and a leading "v"/"V" so " v1.0.2 " becomes "1.0.2". */
+/**
+ * Extracts a clean "major.minor.patch" version from a release tag or string.
+ * Handles leading "v"/"V", whitespace, and prefixed tags such as
+ * "Gym-Broski-v1.0.2" or "Gym-Broski-v.1.0.3" -> "1.0.2" / "1.0.3".
+ */
 export function normalizeVersion(value: string): string {
-  return String(value ?? '')
-    .trim()
-    .replace(/^[vV]\s*/, '')
-    .trim();
+  const raw = String(value ?? '').trim();
+  const semver = raw.match(/(\d+)\.(\d+)\.(\d+)/);
+  if (semver) return `${semver[1]}.${semver[2]}.${semver[3]}`;
+  return raw.replace(/^[vV]\s*/, '').trim();
 }
 
 /**
