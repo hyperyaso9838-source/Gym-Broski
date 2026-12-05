@@ -36,8 +36,15 @@ function resolveGeminiApiKey(): string {
   return '';
 }
 
-const GEMINI_MODEL = 'gemini-2.0-flash';
-const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+/**
+ * Ordered model fallbacks. The first is the default; if it is retired (404) or
+ * rate-limited (429) the lookup transparently retries the next one.
+ */
+const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'] as const;
+
+function geminiUrl(model: string): string {
+  return `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+}
 
 const AI_TIMEOUT_MS = 20_000;
 const MAX_RESULTS = 5;
@@ -231,8 +238,10 @@ async function geminiErrorMessage(response: Response): Promise<string> {
 /**
  * Sends a prompt to Gemini in JSON mode and returns the parsed reply.
  *
- * Throws a {@link LiveLookupError} with the exact failure reason on timeout,
- * network error, invalid key or a malformed reply, so the UI can display it.
+ * Tries each model in {@link GEMINI_MODELS} in order, retrying on a 404
+ * (retired model) or 429 (rate limited) before surfacing an error. Throws a
+ * {@link LiveLookupError} with the exact failure reason on timeout, network
+ * error, invalid key or a malformed reply, so the UI can display it.
  */
 async function geminiJson(prompt: string): Promise<unknown> {
   const apiKey = resolveGeminiApiKey();
@@ -242,49 +251,62 @@ async function geminiJson(prompt: string): Promise<unknown> {
     );
   }
 
-  let response: Response;
-  try {
-    response = await fetchWithTimeout(GEMINI_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: {
-          responseMimeType: 'application/json',
-          temperature: 0.2,
-          maxOutputTokens: 2048,
+  let lastError: LiveLookupError | null = null;
+
+  for (let index = 0; index < GEMINI_MODELS.length; index += 1) {
+    const model = GEMINI_MODELS[index];
+    const isLast = index === GEMINI_MODELS.length - 1;
+
+    let response: Response;
+    try {
+      response = await fetchWithTimeout(geminiUrl(model), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
         },
-      }),
-    });
-  } catch (error) {
-    const aborted = error instanceof Error && error.name === 'AbortError';
-    throw new LiveLookupError(
-      aborted
-        ? 'Google AI timed out. Check your connection and try again.'
-        : `Could not reach Google AI. ${
-            error instanceof Error ? error.message : 'Network error'
-          }`
-    );
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: {
+            responseMimeType: 'application/json',
+            temperature: 0.2,
+            maxOutputTokens: 2048,
+          },
+        }),
+      });
+    } catch (error) {
+      const aborted = error instanceof Error && error.name === 'AbortError';
+      throw new LiveLookupError(
+        aborted
+          ? 'Google AI timed out. Check your connection and try again.'
+          : `Could not reach Google AI. ${
+              error instanceof Error ? error.message : 'Network error'
+            }`
+      );
+    }
+
+    if (!response.ok) {
+      lastError = new LiveLookupError(await geminiErrorMessage(response));
+      // Retire the model on 404 / rate-limit on 429, then try the next one.
+      const retryable = response.status === 404 || response.status === 429;
+      if (retryable && !isLast) continue;
+      throw lastError;
+    }
+
+    const payload = await response.json().catch(() => null);
+    const text = extractGeminiText(payload);
+    if (!text) {
+      throw new LiveLookupError('Google AI returned an empty response.');
+    }
+
+    const parsed = extractJson(text);
+    if (parsed == null) {
+      throw new LiveLookupError('Google AI returned a response that could not be parsed.');
+    }
+    return parsed;
   }
 
-  if (!response.ok) {
-    throw new LiveLookupError(await geminiErrorMessage(response));
-  }
-
-  const payload = await response.json().catch(() => null);
-  const text = extractGeminiText(payload);
-  if (!text) {
-    throw new LiveLookupError('Google AI returned an empty response.');
-  }
-
-  const parsed = extractJson(text);
-  if (parsed == null) {
-    throw new LiveLookupError('Google AI returned a response that could not be parsed.');
-  }
-  return parsed;
+  throw lastError ?? new LiveLookupError('Google AI request failed.');
 }
 
 /* -------------------------------------------------------------------------- */
