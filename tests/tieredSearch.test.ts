@@ -14,6 +14,11 @@ mock.module('@react-native-async-storage/async-storage', () => ({
   },
 }));
 
+mock.module('expo-constants', () => ({
+  default: { expoConfig: { extra: {} } },
+  expoConfig: { extra: {} },
+}));
+
 const mockServer = startMockPostgrest();
 process.env.EXPO_PUBLIC_SUPABASE_URL = mockServer.url;
 

@@ -1,10 +1,11 @@
-import React from 'react';
-import { Linking, Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import React, { useState } from 'react';
+import { Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { ArrowRight, Download, Sparkles, X } from 'lucide-react-native';
 import { colors, radius, spacing } from '@/lib/theme';
 import { AppText } from './AppText';
 import { Button } from './Button';
 import { UpdateInfo, currentVersion } from '@/lib/update';
+import { downloadAndInstall, DownloadProgress } from '@/lib/apkInstaller';
 
 interface Props {
   update: UpdateInfo | null;
@@ -12,20 +13,44 @@ interface Props {
 }
 
 export function UpdatePopup({ update, onDismiss }: Props) {
+  const [downloading, setDownloading] = useState(false);
+  const [progress, setProgress] = useState<DownloadProgress | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
   if (!update) return null;
 
-  const openDownload = async () => {
-    const target = update.apkUrl || update.pageUrl;
-    if (!target) {
+  const percent = progress?.percent ?? null;
+  const progressLabel =
+    percent === null
+      ? 'Downloading update...'
+      : `Downloading update... ${percent}%`;
+
+  const handleUpdate = async () => {
+    if (downloading) return;
+    setError(null);
+    setDownloading(true);
+    setProgress({ percent: 0, bytesWritten: 0, bytesTotal: 0 });
+
+    const result = await downloadAndInstall(
+      update.apkUrl || update.pageUrl,
+      update.pageUrl || update.apkUrl,
+      setProgress
+    );
+
+    setDownloading(false);
+
+    if (result.ok) {
+      // The installer took over; close the modal.
       onDismiss();
       return;
     }
-    try {
-      await Linking.openURL(target);
-    } catch {
-      // Ignore failures to open the browser.
-    }
-    onDismiss();
+    // Fallback already opened the browser — let the user know and keep the
+    // modal so they can retry or close it manually.
+    setError(
+      result.usedFallback
+        ? 'Direct install failed, so the release page was opened in your browser.'
+        : result.error ?? 'Update failed. Try again.'
+    );
   };
 
   return (
@@ -80,10 +105,34 @@ export function UpdatePopup({ update, onDismiss }: Props) {
             </AppText>
           </ScrollView>
 
+          {downloading ? (
+            <View style={styles.progressWrap}>
+              <View style={styles.progressTrack}>
+                <View
+                  style={[
+                    styles.progressFill,
+                    { width: `${percent ?? 0}%` as `${number}%` },
+                  ]}
+                />
+              </View>
+              <AppText variant="small" tone="muted" style={styles.progressLabel}>
+                {progressLabel}
+              </AppText>
+            </View>
+          ) : null}
+
+          {error ? (
+            <AppText variant="small" tone="muted" style={styles.errorText}>
+              {error}
+            </AppText>
+          ) : null}
+
           <Button
-            label="Update Now"
-            onPress={openDownload}
+            label={downloading ? 'Downloading...' : 'Update Now'}
+            onPress={handleUpdate}
             size="lg"
+            loading={downloading}
+            disabled={downloading}
             icon={<Download size={17} color={colors.onAccent} />}
           />
           <Pressable
@@ -177,5 +226,21 @@ const styles = StyleSheet.create({
   },
   notesInner: { padding: spacing.md },
   notesText: { lineHeight: 19 },
+  progressWrap: { gap: spacing.xs, marginBottom: spacing.sm },
+  progressTrack: {
+    height: 8,
+    borderRadius: radius.pill,
+    backgroundColor: '#161B22',
+    borderWidth: 1,
+    borderColor: colors.border,
+    overflow: 'hidden',
+  },
+  progressFill: {
+    height: '100%',
+    backgroundColor: colors.accent,
+    borderRadius: radius.pill,
+  },
+  progressLabel: { fontWeight: '600' },
+  errorText: { marginBottom: spacing.sm, lineHeight: 18 },
   later: { alignItems: 'center', paddingTop: spacing.sm },
 });

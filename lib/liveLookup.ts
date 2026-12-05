@@ -1,3 +1,4 @@
+import Constants from 'expo-constants';
 import { Muscle } from './types';
 import { loadJSON, saveJSON } from './storage';
 
@@ -11,12 +12,29 @@ import { loadJSON, saveJSON } from './storage';
  */
 
 /**
- * The Gemini key lives in a git-ignored `.env` as
- * `EXPO_PUBLIC_GEMINI_API_KEY`. Expo inlines `EXPO_PUBLIC_*` values into the
- * JS bundle at build time (dev, export and EAS builds alike), so it still
- * ships in standalone APKs while never being committed to source control.
+ * Resolves the Gemini key at runtime.
+ *
+ *  1. `process.env.EXPO_PUBLIC_GEMINI_API_KEY` — inlined at build time by Expo
+ *     for dev, `expo export` and EAS builds alike, so EAS Environment Variables
+ *     work automatically in cloud builds.
+ *  2. `Constants.expoConfig?.extra?.geminiApiKey` — a secondary fallback for
+ *     values injected through `app.json` / EAS config.
+ *
+ * The key is always `.trim()`-ed so stray whitespace or a trailing newline
+ * (e.g. from `echo` on Windows) can never break the API request.
  */
-const GEMINI_API_KEY = (process.env.EXPO_PUBLIC_GEMINI_API_KEY ?? '').trim();
+function resolveGeminiApiKey(): string {
+  const fromEnv = process.env.EXPO_PUBLIC_GEMINI_API_KEY;
+  if (typeof fromEnv === 'string' && fromEnv.trim()) return fromEnv.trim();
+
+  const extra = Constants.expoConfig?.extra as
+    | { geminiApiKey?: unknown }
+    | undefined;
+  const fromConfig = extra?.geminiApiKey;
+  if (typeof fromConfig === 'string' && fromConfig.trim()) return fromConfig.trim();
+
+  return '';
+}
 
 const GEMINI_MODEL = 'gemini-2.0-flash';
 const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
@@ -217,7 +235,8 @@ async function geminiErrorMessage(response: Response): Promise<string> {
  * network error, invalid key or a malformed reply, so the UI can display it.
  */
 async function geminiJson(prompt: string): Promise<unknown> {
-  if (!GEMINI_API_KEY) {
+  const apiKey = resolveGeminiApiKey();
+  if (!apiKey) {
     throw new LiveLookupError(
       'Google AI is not configured. Add EXPO_PUBLIC_GEMINI_API_KEY to your .env and rebuild.'
     );
@@ -229,7 +248,7 @@ async function geminiJson(prompt: string): Promise<unknown> {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-goog-api-key': GEMINI_API_KEY,
+        'x-goog-api-key': apiKey,
       },
       body: JSON.stringify({
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
