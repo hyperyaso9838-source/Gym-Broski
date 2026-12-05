@@ -168,6 +168,42 @@ export async function supabaseSignIn(
   }
 }
 
+export type TokenStatus = 'valid' | 'invalid' | 'error';
+
+export interface TokenValidation {
+  status: TokenStatus;
+  user?: SupabaseUser;
+}
+
+/**
+ * Validates an access token against GoTrue (`GET /auth/v1/user`).
+ *
+ * Distinguishes a genuinely rejected token (`invalid`, e.g. expired) from a
+ * transient network failure (`error`) so callers can keep an offline user
+ * signed in instead of dumping them back to the auth screen.
+ */
+export async function supabaseValidateToken(
+  accessToken: string
+): Promise<TokenValidation> {
+  if (!accessToken) return { status: 'invalid' };
+  try {
+    const response = await authFetch(
+      '/auth/v1/user',
+      { method: 'GET' },
+      accessToken
+    );
+    if (response.status === 401 || response.status === 403) {
+      return { status: 'invalid' };
+    }
+    if (!response.ok) return { status: 'error' };
+    const user = (await response.json().catch(() => null)) as SupabaseUser | null;
+    if (!user?.id) return { status: 'invalid' };
+    return { status: 'valid', user };
+  } catch {
+    return { status: 'error' };
+  }
+}
+
 /** Renews an expired access token using the stored refresh token. */
 export async function supabaseRefresh(
   refreshToken: string

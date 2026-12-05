@@ -31,6 +31,7 @@ import {
   supabaseSignUp,
 } from './supabaseAuth';
 import { fetchUserState, saveUserState } from './userCloud';
+import { getSession, notifyAuthState } from './authGate';
 import { buildPlan } from './nutrition';
 import {
   DailyTargets,
@@ -131,7 +132,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let mounted = true;
     (async () => {
-      let stored = await loadSession();
+      // Validate the persisted token before trusting it, renewing it if needed.
+      // Returns null only when Supabase definitively rejects the session.
+      let stored = await getSession();
       if (stored) {
         let userData = await loadUserData(stored.userId);
         if (stored.isDemo && !userData.profile) {
@@ -241,6 +244,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     sessionRef.current = next;
     setSession(next);
     await saveSession(next);
+    notifyAuthState(next);
   }, []);
 
   const updateData = useCallback((updater: (prev: UserData) => UserData) => {
@@ -271,22 +275,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       let userData = await loadUserData(nextSession.userId);
 
-      // Fresh install / new phone: restore the full state from the cloud.
-      if (!userData.profile) {
-        const remote = await fetchUserState(nextSession.userId, nextSession.accessToken);
-        if (remote.unauthorized && nextSession.refreshToken) {
+      // After login, the cloud is the source of truth for profile + plan.
+      // Always fetch; only hydrate when a row actually exists so brand-new
+      // accounts (no `user_profiles` row) still reach onboarding.
+      if (!nextSession.isDemo) {
+        let fetched = await fetchUserState(nextSession.userId, nextSession.accessToken);
+        if (fetched.unauthorized && nextSession.refreshToken) {
           const refreshed = await supabaseRefresh(nextSession.refreshToken);
           if (refreshed) {
             nextSession.accessToken = refreshed.access_token;
             nextSession.refreshToken = refreshed.refresh_token ?? nextSession.refreshToken;
-            const retry = await fetchUserState(nextSession.userId, nextSession.accessToken);
-            if (retry.data?.profile) {
-              userData = { ...emptyUserData, ...retry.data };
-              await saveUserData(nextSession.userId, userData);
-            }
+            fetched = await fetchUserState(nextSession.userId, nextSession.accessToken);
           }
-        } else if (remote.data?.profile) {
-          userData = { ...emptyUserData, ...remote.data };
+        }
+        if (fetched.data?.profile) {
+          userData = { ...emptyUserData, ...fetched.data };
           await saveUserData(nextSession.userId, userData);
         }
       }
@@ -295,6 +298,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setSession(nextSession);
       setData(userData);
       await saveSession(nextSession);
+      notifyAuthState(nextSession);
       return { ok: true, hasProfile: Boolean(userData.profile) };
     },
     []
@@ -323,6 +327,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setData(fresh);
       await saveSession(nextSession);
       await saveUserData(nextSession.userId, fresh);
+      notifyAuthState(nextSession);
       return { ok: true, hasProfile: false };
     },
     []
@@ -340,6 +345,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setSession(nextSession);
     setData(userData);
     await saveSession(nextSession);
+    notifyAuthState(nextSession);
   }, []);
 
   const signOut = useCallback(async () => {
