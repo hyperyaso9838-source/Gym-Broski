@@ -2,7 +2,7 @@
   "expo": {
     "name": "Gym Broski",
     "slug": "ideavo-expo",
-    "version": "1.0.8",
+    "version": "1.0.9",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "myapp",
@@ -12,7 +12,7 @@
       "supportsTablet": true
     },
     "android": {
-      "versionCode": 9,
+      "versionCode": 10,
       "permissions": [
         "android.permission.REQUEST_INSTALL_PACKAGES"
       ],
@@ -31,6 +31,7 @@
       "expo-router",
       "expo-font",
       "expo-web-browser",
+      "./plugins/withApkFileProvider",
       [
         "expo-splash-screen",
         {

@@ -25,6 +25,7 @@ import { Linking, Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as IntentLauncher from 'expo-intent-launcher';
 import * as Application from 'expo-application';
+import * as Sharing from 'expo-sharing';
 import Constants from 'expo-constants';
 
 const APK_FILENAME = 'gym-broski-update.apk';
@@ -107,7 +108,16 @@ export async function installApk(fileUri: string): Promise<void> {
     throw new Error('In-app installation is only supported on Android.');
   }
 
-  const contentUri = await FileSystem.getContentUriAsync(fileUri);
+  let contentUri: string;
+  try {
+    contentUri = await FileSystem.getContentUriAsync(fileUri);
+  } catch (error) {
+    // FileProvider authority missing / not configured — fall back to sharing.
+    const shared = await shareApk(fileUri);
+    if (shared) return;
+    throw error;
+  }
+
   const attempts: { action: string; params: IntentLauncher.IntentLauncherParams }[] = [
     {
       // Classic installer path — works on most OEMs and older Android.
@@ -132,9 +142,35 @@ export async function installApk(fileUri: string): Promise<void> {
     }
   }
 
+  // Both intents were blocked (often a missing FileProvider or a restricted
+  // OEM installer). Offer the APK through the system share sheet, which routes
+  // to a package installer or file manager without needing our provider.
+  const shared = await shareApk(fileUri);
+  if (shared) return;
+
   throw lastError instanceof Error
     ? lastError
     : new Error('The system installer could not be opened.');
+}
+
+/**
+ * Automatic secondary fallback: hand the APK to `expo-sharing`, which uses its
+ * own FileProvider so installation still works when ours is unavailable.
+ * Returns true when the share sheet opened.
+ */
+async function shareApk(fileUri: string): Promise<boolean> {
+  try {
+    const available = await Sharing.isAvailableAsync();
+    if (!available) return false;
+    await Sharing.shareAsync(fileUri, {
+      mimeType: APK_MIME,
+      UTI: 'public.data',
+      dialogTitle: 'Install Gym Broski update',
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** True when a downloaded update APK already exists on disk. */

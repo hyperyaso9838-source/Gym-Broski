@@ -34,13 +34,13 @@ export interface UpdateCheckOptions {
 
 /**
  * Extracts a clean "major.minor.patch" version from a release tag or string.
- * Handles leading "v"/"V", whitespace, and prefixed tags such as
- * "Gym-Broski-v1.0.2" or "Gym-Broski-v.1.0.3" -> "1.0.2" / "1.0.3".
+ * Accepts any tag prefix — "v1.0.9", "Gym-Broski-v1.0.9", "release/1.0.9" —
+ * by pulling the first semantic version it finds.
  */
 export function normalizeVersion(value: string): string {
   const raw = String(value ?? '').trim();
-  const semver = raw.match(/(\d+)\.(\d+)\.(\d+)/);
-  if (semver) return `${semver[1]}.${semver[2]}.${semver[3]}`;
+  const semver = raw.match(/(\d+\.\d+\.\d+)/);
+  if (semver) return semver[1];
   return raw.replace(/^[vV]\s*/, '').trim();
 }
 
