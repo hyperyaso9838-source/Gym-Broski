@@ -1,5 +1,9 @@
 import { Allergy, DietPref, FoodItem, MealType } from './types';
 import { EXTRA_FOOD_SEEDS } from './foodDbExtra';
+import {
+  INDIAN_FOOD_SEEDS,
+  canonicalizeFoodText,
+} from '../data/indianFoods';
 
 function flags(...diets: Exclude<DietPref, 'none'>[]): DietPref[] {
   return ['none', ...diets];
@@ -110,13 +114,21 @@ const SEEDS: Seed[] = [
   { name: 'Popcorn', serving: '1 bowl (30 g)', calories: 160, protein: 3, carbs: 18, fat: 9, category: 'Snack', allergens: [], dietFlags: flags('vegetarian', 'vegan', 'pescatarian', 'halal'), mealFit: ['Snacks'] },
 ];
 
-const ALL_SEEDS: Seed[] = [...SEEDS, ...EXTRA_FOOD_SEEDS];
+const ALL_SEEDS: Seed[] = [...SEEDS, ...EXTRA_FOOD_SEEDS, ...INDIAN_FOOD_SEEDS];
 
-export const FOOD_DB: FoodItem[] = ALL_SEEDS.map((seed) => ({
-  ...seed,
-  id: slug(seed.name),
-  source: 'local',
-}));
+/**
+ * Builds the catalogue and de-duplicates by slug. When the same dish appears in
+ * more than one source, the later entry wins — the curated Indian dataset is
+ * last, so its IFCT-based numbers override any earlier generic duplicate.
+ */
+export const FOOD_DB: FoodItem[] = (() => {
+  const byId = new Map<string, FoodItem>();
+  for (const seed of ALL_SEEDS) {
+    const id = slug(seed.name);
+    byId.set(id, { ...seed, id, source: 'local' });
+  }
+  return Array.from(byId.values());
+})();
 
 export function isFoodCompatible(item: FoodItem, allergies: Allergy[], diet: DietPref): boolean {
   if (item.allergens.some((a) => allergies.includes(a))) return false;
@@ -127,16 +139,20 @@ export function isFoodCompatible(item: FoodItem, allergies: Allergy[], diet: Die
 export function searchLocalFoods(query: string, limit = 24): FoodItem[] {
   const q = query.trim().toLowerCase();
   if (!q) return FOOD_DB.slice(0, limit);
-  const tokens = q.split(/\s+/).filter(Boolean);
+  // Canonicalize common Indian spelling variants so "daal" matches "Dal" and
+  // "chapatti" matches "Roti".
+  const canonicalQuery = canonicalizeFoodText(q);
+  const tokens = canonicalQuery.split(/\s+/).filter(Boolean);
   const scored = FOOD_DB.map((item) => {
     const name = item.name.toLowerCase();
+    const canonicalName = canonicalizeFoodText(name);
     const category = item.category.toLowerCase();
     let score = 0;
-    if (name === q) score += 100;
-    if (name.startsWith(q)) score += 60;
-    if (name.includes(q)) score += 40;
+    if (name === q || canonicalName === canonicalQuery) score += 100;
+    if (name.startsWith(q) || canonicalName.startsWith(canonicalQuery)) score += 60;
+    if (name.includes(q) || canonicalName.includes(canonicalQuery)) score += 40;
     for (const token of tokens) {
-      if (name.includes(token)) score += 12;
+      if (canonicalName.includes(token)) score += 12;
       else if (category.includes(token)) score += 6;
     }
     return { item, score };
@@ -184,7 +200,7 @@ function editDistance(a: string, b: string): number {
 export function fuzzySearchLocalFoods(query: string, limit = 18): FoodItem[] {
   const q = query.trim().toLowerCase();
   if (!q) return FOOD_DB.slice(0, limit);
-  const normalizedQuery = normalizeDish(q);
+  const normalizedQuery = normalizeDish(canonicalizeFoodText(q));
   if (!normalizedQuery) return FOOD_DB.slice(0, limit);
 
   const direct = searchLocalFoods(q, limit);
@@ -193,7 +209,7 @@ export function fuzzySearchLocalFoods(query: string, limit = 18): FoodItem[] {
 
   for (const item of FOOD_DB) {
     if (seen.has(item.id)) continue;
-    const name = normalizeDish(item.name);
+    const name = normalizeDish(canonicalizeFoodText(item.name));
     if (!name) continue;
 
     let score = 0;

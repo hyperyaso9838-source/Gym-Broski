@@ -36,17 +36,34 @@ function resolveGeminiApiKey(): string {
   return '';
 }
 
+/** Optional Groq key, used as a final fallback when Gemini is unavailable. */
+function resolveGroqApiKey(): string {
+  const fromEnv = process.env.EXPO_PUBLIC_GROQ_API_KEY;
+  if (typeof fromEnv === 'string' && fromEnv.trim()) return fromEnv.trim();
+  const extra = Constants.expoConfig?.extra as
+    | { groqApiKey?: unknown }
+    | undefined;
+  const fromConfig = extra?.groqApiKey;
+  return typeof fromConfig === 'string' ? fromConfig.trim() : '';
+}
+
 /**
  * Ordered model fallbacks. The first is the default; if it is retired (404) or
- * rate-limited (429) the lookup transparently retries the next one.
+ * rate-limited (429) the lookup transparently retries the next one. Thinking is
+ * disabled via `thinkingBudget: 0` so responses come back fast instead of
+ * timing out while the model "thinks".
  */
-const GEMINI_MODELS = ['gemini-3.5-flash', 'gemini-3.5-flash-lite'] as const;
+const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'] as const;
 
 function geminiUrl(model: string): string {
   return `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 }
 
-const AI_TIMEOUT_MS = 20_000;
+const GROQ_MODEL = 'llama-3.3-70b-versatile';
+const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
+
+/** Per-attempt timeout — kept short so a stuck request falls through fast. */
+const AI_TIMEOUT_MS = 12_000;
 const MAX_RESULTS = 5;
 
 export type LiveSource = 'ai' | 'local';
@@ -232,16 +249,112 @@ async function geminiErrorMessage(response: Response): Promise<string> {
   if (response.status === 429) {
     return `Google AI rate limit reached (429). ${detail}`.trim();
   }
+  if (response.status === 503) {
+    return `Google AI is overloaded (503). ${detail}`.trim();
+  }
   return `Google AI request failed (${response.status}). ${detail}`.trim();
 }
 
+/** Builds the Gemini request body with thinking disabled for fast replies. */
+function geminiBody(prompt: string): string {
+  return JSON.stringify({
+    contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    generationConfig: {
+      responseMimeType: 'application/json',
+      temperature: 0.3,
+      maxOutputTokens: 2048,
+      // Disable "thinking" so the model answers immediately instead of
+      // spending 30+ seconds reasoning and timing out.
+      thinkingConfig: { thinkingBudget: 0 },
+    },
+  });
+}
+
 /**
- * Sends a prompt to Gemini in JSON mode and returns the parsed reply.
+ * Sends one request to a single Gemini model. Returns the Response, or throws a
+ * {@link LiveLookupError} on a network timeout.
+ */
+async function geminiRequest(
+  model: string,
+  prompt: string,
+  apiKey: string
+): Promise<Response> {
+  try {
+    return await fetchWithTimeout(geminiUrl(model), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: geminiBody(prompt),
+    });
+  } catch (error) {
+    const aborted = error instanceof Error && error.name === 'AbortError';
+    throw new LiveLookupError(
+      aborted
+        ? 'Google AI timed out. Check your connection and try again.'
+        : `Could not reach Google AI. ${
+            error instanceof Error ? error.message : 'Network error'
+          }`
+    );
+  }
+}
+
+/** Pulls the reply text out of a Groq (OpenAI-compatible) response. */
+function extractGroqText(payload: unknown): string {
+  const choices = asRecord(payload)?.choices;
+  if (!Array.isArray(choices)) return '';
+  return str(asRecord(asRecord(choices[0])?.message)?.content);
+}
+
+/** Final fallback: Groq's llama-3.3-70b-versatile, when a key is configured. */
+async function groqJson(prompt: string): Promise<unknown | null> {
+  const apiKey = resolveGroqApiKey();
+  if (!apiKey) return null;
+
+  let response: Response;
+  try {
+    response = await fetchWithTimeout(GROQ_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: GROQ_MODEL,
+        temperature: 0.3,
+        max_tokens: 2048,
+        response_format: { type: 'json_object' },
+        messages: [
+          {
+            role: 'system',
+            content:
+              'You are a nutrition database. Reply with ONLY a json object containing the requested array, no extra text.',
+          },
+          { role: 'user', content: prompt },
+        ],
+      }),
+    });
+  } catch {
+    return null;
+  }
+
+  if (!response.ok) return null;
+  const payload = await response.json().catch(() => null);
+  const text = extractGroqText(payload);
+  if (!text) return null;
+  return extractJson(text);
+}
+
+/**
+ * Sends a prompt to the AI in JSON mode and returns the parsed reply.
  *
- * Tries each model in {@link GEMINI_MODELS} in order, retrying on a 404
- * (retired model) or 429 (rate limited) before surfacing an error. Throws a
- * {@link LiveLookupError} with the exact failure reason on timeout, network
- * error, invalid key or a malformed reply, so the UI can display it.
+ * Tries each Gemini model in {@link GEMINI_MODELS} in order with a 12-second
+ * timeout, retrying once on HTTP 503 (overload) and moving to the next model on
+ * 404 (retired) / 429 (rate limited). If every Gemini model fails and an
+ * `EXPO_PUBLIC_GROQ_API_KEY` is configured, it falls back to Groq's
+ * llama-3.3-70b-versatile. Throws a {@link LiveLookupError} with the exact
+ * failure reason when everything fails.
  */
 async function geminiJson(prompt: string): Promise<unknown> {
   const apiKey = resolveGeminiApiKey();
@@ -255,56 +368,47 @@ async function geminiJson(prompt: string): Promise<unknown> {
 
   for (let index = 0; index < GEMINI_MODELS.length; index += 1) {
     const model = GEMINI_MODELS[index];
-    const isLast = index === GEMINI_MODELS.length - 1;
 
-    let response: Response;
-    try {
-      response = await fetchWithTimeout(geminiUrl(model), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            temperature: 0.2,
-            maxOutputTokens: 2048,
-          },
-        }),
-      });
-    } catch (error) {
-      const aborted = error instanceof Error && error.name === 'AbortError';
-      throw new LiveLookupError(
-        aborted
-          ? 'Google AI timed out. Check your connection and try again.'
-          : `Could not reach Google AI. ${
-              error instanceof Error ? error.message : 'Network error'
-            }`
-      );
-    }
+    // Each model gets up to two attempts so a transient 503 can recover.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const response = await geminiRequest(model, prompt, apiKey);
 
-    if (!response.ok) {
+      if (response.ok) {
+        const payload = await response.json().catch(() => null);
+        const text = extractGeminiText(payload);
+        if (!text) {
+          throw new LiveLookupError('Google AI returned an empty response.');
+        }
+        const parsed = extractJson(text);
+        if (parsed == null) {
+          throw new LiveLookupError(
+            'Google AI returned a response that could not be parsed.'
+          );
+        }
+        return parsed;
+      }
+
       lastError = new LiveLookupError(await geminiErrorMessage(response));
-      // Retire the model on 404 / rate-limit on 429, then try the next one.
-      const retryable = response.status === 404 || response.status === 429;
-      if (retryable && !isLast) continue;
+
+      if (response.status === 503 && attempt === 0) {
+        // Overloaded — wait briefly and retry this model once.
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        continue;
+      }
+
+      if (response.status === 404 || response.status === 429 || response.status === 503) {
+        // Retired, rate-limited or still overloaded — try the next model.
+        break;
+      }
+
+      // A hard error (bad key, bad request) will not improve on another model.
       throw lastError;
     }
-
-    const payload = await response.json().catch(() => null);
-    const text = extractGeminiText(payload);
-    if (!text) {
-      throw new LiveLookupError('Google AI returned an empty response.');
-    }
-
-    const parsed = extractJson(text);
-    if (parsed == null) {
-      throw new LiveLookupError('Google AI returned a response that could not be parsed.');
-    }
-    return parsed;
   }
+
+  // All Gemini models failed — try Groq if configured.
+  const groq = await groqJson(prompt);
+  if (groq != null) return groq;
 
   throw lastError ?? new LiveLookupError('Google AI request failed.');
 }
@@ -446,9 +550,10 @@ function dedupeFoods(items: LiveFood[]): LiveFood[] {
 const FOOD_PROMPT = (query: string) =>
   `Reply with ONLY a json array, no other text. Use exactly this shape:
 [{"name":"Paneer Tikka","servingSize":"1 plate (200 g)","calories":330,"protein":20,"carbs":12,"fat":22,"description":"Marinated paneer and vegetables grilled in a tandoor."}]
-Return the top 5 real dishes matching the search "${query}". Correct any spelling mistake in the search (for example "panner tika" means "Paneer Tikka", "urad daal" means "Urad Dal", "masala dosa" stays "Masala Dosa"). Mix Indian and global cuisines. For each dish give a realistic per-standard-serving servingSize such as "1 bowl (150 g)" or "100 g", calories, and protein, carbs and fat in grams per that serving, plus one short sentence describing the dish. Use numbers only for calories, protein, carbs and fat.`;
+Return 3 to 5 DISTINCT real dishes matching the search "${query}". When the search is a single dish, return 3 to 5 realistic variations of it — for example home-style vs restaurant style, or different portion sizes such as "1 katori (150 g)" vs "1 bowl (220 g)" — not duplicates. Correct any spelling mistake in the search (for example "panner tika" means "Paneer Tikka", "urad daal" means "Urad Dal", "masala dosa" stays "Masala Dosa"). Prioritise accurate Indian nutrition. For each variation give a realistic per-serving servingSize, calories, and protein, carbs and fat in grams for that serving, plus one short sentence describing it. Use numbers only for calories, protein, carbs and fat.`;
 
 function parseFoods(payload: unknown): LiveFood[] {
+  // Groq returns a JSON object wrapping the array; Gemini returns the array.
   const rows = pickArray(payload, ['dishes', 'foods', 'results', 'items', 'data']);
   return rows
     .map((row, index): LiveFood | null => {

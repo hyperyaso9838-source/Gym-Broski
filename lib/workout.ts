@@ -1,13 +1,47 @@
 import { ExerciseLog, Muscle, WorkoutDay, WorkoutSession } from './types';
 import { clamp, uid } from './utils';
 
+/** How a dumbbell exercise's per-dumbbell weight maps to total load. */
+export type DumbbellLoad = 'none' | 'double' | 'single';
+
+/**
+ * Classifies an exercise name as a two-hand dumbbell move (weight counts both
+ * hands), a single-arm/unilateral move (weight counts one dumbbell), or not a
+ * dumbbell exercise at all.
+ */
+export function dumbbellLoadKind(name: string): DumbbellLoad {
+  const lower = name.toLowerCase();
+  // Named dumbbell moves plus a few classics that never spell "dumbbell".
+  const isDumbbell =
+    /\bdumbbells?\b/.test(lower) ||
+    /\bdb\b/.test(lower) ||
+    /(concentration|goblet)/.test(lower);
+  if (!isDumbbell) return 'none';
+  // Unilateral / one-dumbbell moves count a single dumbbell. A goblet move holds
+  // one dumbbell in both hands, so its load is also 1×.
+  const unilateral =
+    /(single[- ]?arm|one[- ]?arm|single[- ]?leg|concentration|unilateral|goblet)/.test(
+      lower
+    );
+  return unilateral ? 'single' : 'double';
+}
+
+/**
+ * Multiplier applied to a per-dumbbell weight when computing total volume.
+ * Two-hand moves count both dumbbells (×2); single-arm moves count one (×1).
+ */
+export function dumbbellMultiplier(name: string): number {
+  return dumbbellLoadKind(name) === 'double' ? 2 : 1;
+}
+
 export function computeVolume(exercises: ExerciseLog[]): number {
-  return exercises.reduce(
-    (total, exercise) =>
+  return exercises.reduce((total, exercise) => {
+    const multiplier = dumbbellMultiplier(exercise.name);
+    return (
       total +
-      exercise.sets.reduce((sum, set) => sum + set.reps * set.weight, 0),
-    0
-  );
+      exercise.sets.reduce((sum, set) => sum + set.reps * set.weight * multiplier, 0)
+    );
+  }, 0);
 }
 
 export function computeCalories(

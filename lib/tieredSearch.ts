@@ -16,7 +16,7 @@
  * grows with every search.
  */
 
-import { estimateMacros } from './foodDb';
+import { estimateMacros, fuzzySearchLocalFoods } from './foodDb';
 import {
   lookupFoodsCached,
   lookupExercisesCached,
@@ -204,6 +204,23 @@ export async function searchFoodsTiered(query: string): Promise<TieredFoodResult
     searchSharedDishes(term, 20).catch(() => [] as SharedDish[]),
   ]);
 
+  // Tier 0 — the bundled Indian/global catalogue, matched instantly offline and
+  // placed first so regional dishes always surface before any network call.
+  const bundledResults: TieredFood[] = fuzzySearchLocalFoods(term, 12).map(
+    (item) => ({
+      id: item.id,
+      name: item.name,
+      servingSize: item.serving || '1 serving',
+      calories: item.calories,
+      protein: item.protein,
+      carbs: item.carbs,
+      fat: item.fat,
+      description: item.description ?? '',
+      tier: 'local' as SearchTier,
+      detail: 'BUILT-IN',
+    })
+  );
+
   // Tier 1 — the device store (the bundled catalogue is matched separately by
   // the screen so it stays instant and needs no storage round-trip).
   const localResults = deviceStore.map(dishFromLocal);
@@ -211,7 +228,7 @@ export async function searchFoodsTiered(query: string): Promise<TieredFoodResult
 
   const seen = new Set<string>();
   const merged: TieredFood[] = [];
-  for (const item of [...sharedResults, ...localResults]) {
+  for (const item of [...bundledResults, ...sharedResults, ...localResults]) {
     const key = keyOf(item.name);
     if (!key || seen.has(key)) continue;
     seen.add(key);
@@ -275,7 +292,7 @@ export async function searchFoodsTiered(query: string): Promise<TieredFoodResult
     usedCloud: cloud.length > 0,
     error: liveError,
     counts: {
-      local: localResults.length,
+      local: localResults.length + bundledResults.length,
       shared: sharedResults.length,
       live: liveResults.length,
     },

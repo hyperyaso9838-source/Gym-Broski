@@ -110,8 +110,19 @@ export function formatHeight(cm: number, unit: 'cm' | 'ft'): string {
   return `${feet} ft ${inches} in`;
 }
 
+/**
+ * Parses a user-entered number, tolerating a decimal comma (e.g. "17,50" ->
+ * 17.5) which many Android keyboards emit. Strips stray characters and extra
+ * dots so the result is always a clean finite number (0 when invalid).
+ */
 export function parseNumber(value: string): number {
-  const n = parseFloat(value.replace(',', '.'));
+  const cleaned = value
+    .replace(/,/g, '.')
+    .replace(/[^0-9.]/g, '');
+  const parts = cleaned.split('.');
+  const normalized =
+    parts.length > 2 ? `${parts[0]}.${parts.slice(1).join('')}` : cleaned;
+  const n = parseFloat(normalized);
   return Number.isFinite(n) ? n : 0;
 }
 

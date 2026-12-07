@@ -266,8 +266,12 @@ export default function FoodSearchScreen() {
   }, [tiered]);
 
   const deviceItems = useMemo(
-    () => tieredItems.filter((item) => item.tier === 'local'),
-    [tieredItems]
+    () =>
+      tieredItems.filter(
+        (item) =>
+          item.tier === 'local' && !localNames.has(item.name.toLowerCase())
+      ),
+    [tieredItems, localNames]
   );
 
   const sharedItems = useMemo(

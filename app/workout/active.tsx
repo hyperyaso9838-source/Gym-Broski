@@ -48,7 +48,7 @@ import {
   parseNumber,
   round,
 } from '@/lib/utils';
-import { computeCalories, computeVolume } from '@/lib/workout';
+import { computeCalories, computeVolume, dumbbellLoadKind } from '@/lib/workout';
 import { haptic } from '@/lib/haptics';
 
 const MAX_WORKOUT_MINUTES = 300;
@@ -508,6 +508,13 @@ export default function ActiveWorkoutScreen() {
                 const isCollapsed = collapsed[exercise.id] ?? false;
                 const history = historyByName.get(exercise.name.trim().toLowerCase());
                 const completedSets = exercise.sets.filter((set) => set.completed).length;
+                const loadKind = dumbbellLoadKind(exercise.name);
+                const weightColumnLabel =
+                  loadKind === 'double'
+                    ? `${data.unit.toUpperCase()} (EACH)`
+                    : loadKind === 'single'
+                      ? `${data.unit.toUpperCase()} (1 DB)`
+                      : data.unit.toUpperCase();
                 return (
                   <View key={exercise.id} style={styles.exerciseCard}>
                     <View style={styles.exerciseHeader}>
@@ -560,6 +567,21 @@ export default function ActiveWorkoutScreen() {
 
                     {isCollapsed ? null : (
                       <>
+                        {loadKind === 'double' ? (
+                          <View style={styles.loadHint}>
+                            <Dumbbell size={13} color={colors.accent} />
+                            <AppText variant="caption" tone="accent" style={styles.loadHintText}>
+                              Enter weight of 1 dumbbell — volume &amp; calories auto-count both hands
+                            </AppText>
+                          </View>
+                        ) : loadKind === 'single' ? (
+                          <View style={styles.loadHint}>
+                            <Dumbbell size={13} color={colors.textMuted} />
+                            <AppText variant="caption" tone="muted" style={styles.loadHintText}>
+                              Single-arm move — enter the weight of the 1 dumbbell you lift
+                            </AppText>
+                          </View>
+                        ) : null}
                         <View style={styles.setTableHeader}>
                           <AppText variant="caption" tone="faint" style={styles.setColIndex}>
                             SET
@@ -568,7 +590,7 @@ export default function ActiveWorkoutScreen() {
                             PREVIOUS
                           </AppText>
                           <AppText variant="caption" tone="faint" style={styles.setColInput}>
-                            {data.unit.toUpperCase()}
+                            {weightColumnLabel}
                           </AppText>
                           <AppText variant="caption" tone="faint" style={styles.setColInput}>
                             REPS
@@ -772,8 +794,17 @@ function SetRow({
       <TextInput
         value={weightText}
         onChangeText={(text) => {
-          setWeightText(text);
-          const parsed = parseNumber(text);
+          // Normalize a decimal comma (e.g. "17,5" -> "17.5") as the user types
+          // so the field never shows "17,50" and volume computes correctly.
+          const normalized = text.replace(/,/g, '.').replace(/[^0-9.]/g, '');
+          const dot = normalized.indexOf('.');
+          const cleaned =
+            dot === -1
+              ? normalized
+              : normalized.slice(0, dot + 1) +
+                normalized.slice(dot + 1).replace(/\./g, '');
+          setWeightText(cleaned);
+          const parsed = parseNumber(cleaned);
           onChange({ weight: unit === 'kg' ? parsed : round(lbToKg(parsed), 2) });
         }}
         keyboardType="decimal-pad"
@@ -1309,6 +1340,17 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 2,
   },
+  loadHint: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: colors.accentSoft,
+    borderRadius: radius.sm,
+    paddingVertical: 6,
+    paddingHorizontal: 9,
+    marginBottom: 6,
+  },
+  loadHintText: { flex: 1, fontSize: 10, lineHeight: 14 },
   setColIndex: { width: 42, fontSize: 9, fontWeight: '700' },
   setColPrevious: { flex: 1.15, fontSize: 9, fontWeight: '700', textAlign: 'center' },
   setColInput: { flex: 1, fontSize: 9, fontWeight: '700', textAlign: 'center' },

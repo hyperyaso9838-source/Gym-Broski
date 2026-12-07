@@ -33,6 +33,7 @@ import {
 import { fetchUserState, saveUserState } from './userCloud';
 import { getSession, notifyAuthState } from './authGate';
 import { buildPlan } from './nutrition';
+import { computeVolume } from './workout';
 import {
   DailyTargets,
   ExerciseLog,
@@ -597,11 +598,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     (durationSec: number): WorkoutSession | null => {
       const active = data.activeSession;
       if (!active) return null;
-      const volume = active.exercises.reduce(
-        (total, ex) =>
-          total + ex.sets.reduce((sum, s) => sum + s.reps * s.weight, 0),
-        0
-      );
+      const volume = computeVolume(active.exercises);
       const muscles = Array.from(new Set(active.exercises.map((e) => e.muscle)));
       const weightKg = data.profile?.weightKg ?? 70;
       const minutes = Math.max(1, durationSec / 60);
