@@ -40,7 +40,7 @@ function resolveGeminiApiKey(): string {
  * Ordered model fallbacks. The first is the default; if it is retired (404) or
  * rate-limited (429) the lookup transparently retries the next one.
  */
-const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'] as const;
+const GEMINI_MODELS = ['gemini-3.5-flash', 'gemini-3.5-flash-lite'] as const;
 
 function geminiUrl(model: string): string {
   return `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
