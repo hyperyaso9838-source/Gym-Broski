@@ -1,21 +1,37 @@
 /**
- * Seamless in-app APK update installation.
+ * Universal in-app APK update installation for Android.
  *
- * Downloads a release APK straight into the app cache (with live progress),
- * exposes it through a `content://` URI and hands it to Android's native
- * package installer via an `ACTION_VIEW` intent. The user taps Install/Update
- * without ever leaving the app.
+ * Works across OEM skins (Samsung One UI, Xiaomi MIUI/HyperOS, Realme/Oppo
+ * ColorOS, Vivo FuntouchOS, OnePlus OxygenOS, Motorola, Pixel) and Android 8
+ * through 15+.
  *
- * Falls back to opening the GitHub release page in the browser only when the
- * direct download cannot be completed.
+ * The APK is downloaded into the app's document directory (persisting across
+ * app restarts so a failed install can be retried without re-downloading),
+ * exposed through a `content://` URI and handed to the system package
+ * installer. Two intents are tried in order because some OEMs / newer Android
+ * versions restrict `INSTALL_PACKAGE`:
+ *
+ *   1. `android.intent.action.INSTALL_PACKAGE`  (classic installer)
+ *   2. `android.intent.action.VIEW` with the APK MIME type (Android 14/15,
+ *      Samsung, Pixel)
+ *
+ * We never silently bounce the user to a browser. If both intents fail the
+ * downloaded APK stays on disk and the UI offers the per-app "install unknown
+ * apps" settings deep link plus a retry, with the release page as a manual
+ * last resort.
  */
 
 import { Linking, Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as IntentLauncher from 'expo-intent-launcher';
+import * as Application from 'expo-application';
+import Constants from 'expo-constants';
 
 const APK_FILENAME = 'gym-broski-update.apk';
 const APK_MIME = 'application/vnd.android.package-archive';
+
+/** FLAG_GRANT_READ_URI_PERMISSION | FLAG_ACTIVITY_NEW_TASK */
+const INSTALL_FLAGS = 268435457;
 
 export interface DownloadProgress {
   /** 0–100, or null when the server did not report a content length. */
@@ -25,21 +41,39 @@ export interface DownloadProgress {
 }
 
 export interface InstallResult {
+  /** True when the system installer was launched successfully. */
   ok: boolean;
-  /** Set when the direct install path failed and a browser fallback ran. */
-  usedFallback?: boolean;
+  /**
+   * True when the APK was downloaded but the installer intent was blocked
+   * (typically the "install unknown apps" permission is off). The file is
+   * kept on disk so the user can retry after granting the permission.
+   */
+  needsPermission?: boolean;
+  /** True when the download itself failed. */
+  downloadFailed?: boolean;
   error?: string;
 }
 
 /** Resolves the on-device destination for the downloaded APK. */
 export function apkDestination(): string {
-  const dir = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
+  const dir = FileSystem.documentDirectory ?? FileSystem.cacheDirectory;
   return `${dir ?? ''}${APK_FILENAME}`;
 }
 
+/** The installed app's package id, for the per-app settings deep link. */
+export function appPackageId(): string {
+  const fromApplication = Application.applicationId;
+  if (fromApplication) return fromApplication;
+  const fromConfig = (
+    Constants.expoConfig as { android?: { package?: string } } | undefined
+  )?.android?.package;
+  return fromConfig ?? '';
+}
+
 /**
- * Downloads the APK with progress reporting. Returns the local file URI.
- * Throws on a failed download so callers can run the browser fallback.
+ * Downloads the APK with progress reporting. Deletes any stale file first so
+ * disk space isn't wasted and an old build is never re-installed. Returns the
+ * local file URI.
  */
 export async function downloadApk(
   url: string,
@@ -48,7 +82,6 @@ export async function downloadApk(
   if (!url) throw new Error('No APK download URL was provided.');
 
   const target = apkDestination();
-  // Remove any stale download so a partial file never gets installed.
   await FileSystem.deleteAsync(target, { idempotent: true }).catch(() => {});
 
   const resumable = FileSystem.createDownloadResumable(url, target, {}, (data) => {
@@ -65,23 +98,108 @@ export async function downloadApk(
 }
 
 /**
- * Opens the downloaded APK in Android's package installer. Requires the
- * REQUEST_INSTALL_PACKAGES permission declared in app.json.
+ * Launches the system package installer for an already-downloaded APK using a
+ * universal multi-step intent chain. Throws only when every intent fails, so
+ * the caller can prompt for the install-unknown-apps permission.
  */
 export async function installApk(fileUri: string): Promise<void> {
   if (Platform.OS !== 'android') {
     throw new Error('In-app installation is only supported on Android.');
   }
+
   const contentUri = await FileSystem.getContentUriAsync(fileUri);
-  await IntentLauncher.startActivityAsync('android.intent.action.VIEW', {
-    data: contentUri,
-    flags: 1,
-    type: APK_MIME,
-  });
+  const attempts: { action: string; params: IntentLauncher.IntentLauncherParams }[] = [
+    {
+      // Classic installer path — works on most OEMs and older Android.
+      action: 'android.intent.action.INSTALL_PACKAGE',
+      params: { data: contentUri, flags: INSTALL_FLAGS },
+    },
+    {
+      // Modern path — Android 14/15, Samsung One UI and Pixel restrict the
+      // legacy INSTALL_PACKAGE action, so open the APK directly instead.
+      action: 'android.intent.action.VIEW',
+      params: { data: contentUri, flags: INSTALL_FLAGS, type: APK_MIME },
+    },
+  ];
+
+  let lastError: unknown = null;
+  for (const attempt of attempts) {
+    try {
+      await IntentLauncher.startActivityAsync(attempt.action, attempt.params);
+      return;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new Error('The system installer could not be opened.');
 }
 
-/** Opens the GitHub release page in the browser — last-resort fallback. */
-async function openInBrowser(url?: string): Promise<void> {
+/** True when a downloaded update APK already exists on disk. */
+export async function hasDownloadedApk(): Promise<boolean> {
+  try {
+    const info = await FileSystem.getInfoAsync(apkDestination());
+    return Boolean(info.exists);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Re-launches the installer for the APK already on disk — used after the user
+ * grants the install-unknown-apps permission, without re-downloading.
+ */
+export async function installDownloadedApk(): Promise<InstallResult> {
+  const target = apkDestination();
+  const exists = await hasDownloadedApk();
+  if (!exists) {
+    return { ok: false, downloadFailed: true, error: 'No downloaded update found.' };
+  }
+  try {
+    await installApk(target);
+    return { ok: true };
+  } catch (error) {
+    return {
+      ok: false,
+      needsPermission: true,
+      error: error instanceof Error ? error.message : 'Could not open the installer.',
+    };
+  }
+}
+
+/**
+ * Opens the exact per-app "install unknown apps" screen. Falls back to the
+ * global security settings when an OEM blocks the package-specific deep link.
+ * Returns true when some settings screen opened.
+ */
+export async function openUnknownSourcesSettings(): Promise<boolean> {
+  if (Platform.OS !== 'android') return false;
+
+  const pkg = appPackageId();
+  if (pkg) {
+    try {
+      await IntentLauncher.startActivityAsync(
+        'android.settings.MANAGE_UNKNOWN_APP_SOURCES',
+        { data: `package:${pkg}` }
+      );
+      return true;
+    } catch {
+      // Some OEMs (MIUI/ColorOS/FuntouchOS) block the package deep link.
+    }
+  }
+
+  try {
+    await IntentLauncher.startActivityAsync('android.settings.SECURITY_SETTINGS');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Opens the GitHub release page in the browser — manual last resort only. */
+export async function openReleasePage(url?: string): Promise<void> {
   if (!url) return;
   try {
     await Linking.openURL(url);
@@ -92,7 +210,9 @@ async function openInBrowser(url?: string): Promise<void> {
 
 /**
  * Full update flow: download with progress, then launch the installer.
- * Falls back to the release page when the direct path fails.
+ *
+ * On a blocked install the APK is left on disk and `needsPermission` is set so
+ * the UI can prompt for the permission and offer a no-re-download retry.
  */
 export async function downloadAndInstall(
   apkUrl: string,
@@ -100,20 +220,32 @@ export async function downloadAndInstall(
   onProgress?: (progress: DownloadProgress) => void
 ): Promise<InstallResult> {
   if (Platform.OS !== 'android') {
-    await openInBrowser(pageUrl || apkUrl);
-    return { ok: false, usedFallback: true, error: 'Automatic install is Android-only.' };
+    return {
+      ok: false,
+      error: 'Automatic install is only available on Android. Use the release page.',
+    };
+  }
+
+  let fileUri: string;
+  try {
+    fileUri = await downloadApk(apkUrl, onProgress);
+  } catch (error) {
+    return {
+      ok: false,
+      downloadFailed: true,
+      error: error instanceof Error ? error.message : 'Update download failed.',
+    };
   }
 
   try {
-    const fileUri = await downloadApk(apkUrl, onProgress);
     await installApk(fileUri);
     return { ok: true };
   } catch (error) {
-    await openInBrowser(pageUrl || apkUrl);
+    // Keep the downloaded APK — the user can retry after granting permission.
     return {
       ok: false,
-      usedFallback: true,
-      error: error instanceof Error ? error.message : 'Update download failed.',
+      needsPermission: true,
+      error: error instanceof Error ? error.message : 'Could not open the installer.',
     };
   }
 }

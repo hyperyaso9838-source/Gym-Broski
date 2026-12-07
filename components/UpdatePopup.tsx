@@ -1,34 +1,50 @@
 import React, { useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
-import { ArrowRight, Download, Sparkles, X } from 'lucide-react-native';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Download,
+  ShieldCheck,
+  Sparkles,
+  X,
+} from 'lucide-react-native';
 import { colors, radius, spacing } from '@/lib/theme';
 import { AppText } from './AppText';
 import { Button } from './Button';
 import { UpdateInfo, currentVersion } from '@/lib/update';
-import { downloadAndInstall, DownloadProgress } from '@/lib/apkInstaller';
+import {
+  downloadAndInstall,
+  installDownloadedApk,
+  openReleasePage,
+  openUnknownSourcesSettings,
+  DownloadProgress,
+} from '@/lib/apkInstaller';
 
 interface Props {
   update: UpdateInfo | null;
   onDismiss: () => void;
 }
 
+type Phase = 'idle' | 'downloading' | 'needsPermission' | 'failed';
+
 export function UpdatePopup({ update, onDismiss }: Props) {
-  const [downloading, setDownloading] = useState(false);
+  const [phase, setPhase] = useState<Phase>('idle');
   const [progress, setProgress] = useState<DownloadProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   if (!update) return null;
 
+  const releasePage = update.pageUrl || update.apkUrl;
   const percent = progress?.percent ?? null;
   const progressLabel =
     percent === null
       ? 'Downloading update...'
       : `Downloading update... ${percent}%`;
 
-  const handleUpdate = async () => {
-    if (downloading) return;
+  const startDownload = async () => {
+    if (phase === 'downloading') return;
     setError(null);
-    setDownloading(true);
+    setPhase('downloading');
     setProgress({ percent: 0, bytesWritten: 0, bytesTotal: 0 });
 
     const result = await downloadAndInstall(
@@ -37,20 +53,34 @@ export function UpdatePopup({ update, onDismiss }: Props) {
       setProgress
     );
 
-    setDownloading(false);
-
     if (result.ok) {
-      // The installer took over; close the modal.
       onDismiss();
       return;
     }
-    // Fallback already opened the browser — let the user know and keep the
-    // modal so they can retry or close it manually.
-    setError(
-      result.usedFallback
-        ? 'Direct install failed, so the release page was opened in your browser.'
-        : result.error ?? 'Update failed. Try again.'
-    );
+    if (result.needsPermission) {
+      setPhase('needsPermission');
+      return;
+    }
+    setError(result.error ?? 'Update failed. Try again.');
+    setPhase('failed');
+  };
+
+  const allowInstalls = async () => {
+    const opened = await openUnknownSourcesSettings();
+    if (!opened) {
+      setError('Could not open the permission screen. Open Settings > Apps > Gym Broski > Install unknown apps.');
+    }
+  };
+
+  const retryInstall = async () => {
+    setError(null);
+    const result = await installDownloadedApk();
+    if (result.ok) {
+      onDismiss();
+      return;
+    }
+    setPhase('needsPermission');
+    setError(result.error ?? 'Still blocked. Allow installs for Gym Broski, then try again.');
   };
 
   return (
@@ -76,7 +106,7 @@ export function UpdatePopup({ update, onDismiss }: Props) {
           </View>
 
           <AppText variant="h2" style={styles.title}>
-            A new version is here
+            {phase === 'needsPermission' ? 'One more step' : 'A new version is here'}
           </AppText>
 
           <View style={styles.versionRow}>
@@ -99,13 +129,25 @@ export function UpdatePopup({ update, onDismiss }: Props) {
             </View>
           </View>
 
-          <ScrollView style={styles.notes} contentContainerStyle={styles.notesInner}>
-            <AppText variant="small" tone="muted" style={styles.notesText}>
-              {update.notes || 'Bug fixes, performance improvements, and new features.'}
-            </AppText>
-          </ScrollView>
+          {phase === 'needsPermission' ? (
+            <View style={styles.notice}>
+              <ShieldCheck size={18} color={colors.accent} />
+              <AppText variant="small" tone="muted" style={styles.noticeText}>
+                Android needs permission to install this update. Tap "Allow App
+                Installs", turn on installs for Gym Broski, then come back and
+                tap "Install Downloaded Update". Your download is kept — no need
+                to download again.
+              </AppText>
+            </View>
+          ) : (
+            <ScrollView style={styles.notes} contentContainerStyle={styles.notesInner}>
+              <AppText variant="small" tone="muted" style={styles.notesText}>
+                {update.notes || 'Bug fixes, performance improvements, and new features.'}
+              </AppText>
+            </ScrollView>
+          )}
 
-          {downloading ? (
+          {phase === 'downloading' ? (
             <View style={styles.progressWrap}>
               <View style={styles.progressTrack}>
                 <View
@@ -122,19 +164,54 @@ export function UpdatePopup({ update, onDismiss }: Props) {
           ) : null}
 
           {error ? (
-            <AppText variant="small" tone="muted" style={styles.errorText}>
-              {error}
-            </AppText>
+            <View style={styles.errorRow}>
+              <AlertTriangle size={15} color={colors.danger} />
+              <AppText variant="small" tone="muted" style={styles.errorText}>
+                {error}
+              </AppText>
+            </View>
           ) : null}
 
-          <Button
-            label={downloading ? 'Downloading...' : 'Update Now'}
-            onPress={handleUpdate}
-            size="lg"
-            loading={downloading}
-            disabled={downloading}
-            icon={<Download size={17} color={colors.onAccent} />}
-          />
+          {phase === 'needsPermission' ? (
+            <>
+              <Button
+                label="Allow App Installs"
+                onPress={allowInstalls}
+                size="lg"
+                icon={<ShieldCheck size={17} color={colors.onAccent} />}
+              />
+              <Button
+                label="Install Downloaded Update"
+                onPress={retryInstall}
+                size="lg"
+                variant="secondary"
+                icon={<Download size={17} color={colors.text} />}
+              />
+            </>
+          ) : (
+            <Button
+              label={phase === 'downloading' ? 'Downloading...' : 'Update Now'}
+              onPress={startDownload}
+              size="lg"
+              loading={phase === 'downloading'}
+              disabled={phase === 'downloading'}
+              icon={<Download size={17} color={colors.onAccent} />}
+            />
+          )}
+
+          <Pressable
+            onPress={() => {
+              void openReleasePage(releasePage);
+            }}
+            accessibilityRole="link"
+            accessibilityLabel="Open release page in browser"
+            style={styles.later}
+          >
+            <AppText variant="small" tone="faint">
+              Open release page in browser
+            </AppText>
+          </Pressable>
+
           <Pressable
             onPress={onDismiss}
             accessibilityRole="button"
@@ -226,6 +303,18 @@ const styles = StyleSheet.create({
   },
   notesInner: { padding: spacing.md },
   notesText: { lineHeight: 19 },
+  notice: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    backgroundColor: '#161B22',
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: 'rgba(255,107,0,0.35)',
+    padding: spacing.md,
+    marginTop: spacing.md,
+    marginBottom: spacing.sm,
+  },
+  noticeText: { flex: 1, lineHeight: 18 },
   progressWrap: { gap: spacing.xs, marginBottom: spacing.sm },
   progressTrack: {
     height: 8,
@@ -241,6 +330,12 @@ const styles = StyleSheet.create({
     borderRadius: radius.pill,
   },
   progressLabel: { fontWeight: '600' },
-  errorText: { marginBottom: spacing.sm, lineHeight: 18 },
+  errorRow: {
+    flexDirection: 'row',
+    gap: spacing.xs,
+    alignItems: 'flex-start',
+    marginBottom: spacing.sm,
+  },
+  errorText: { flex: 1, lineHeight: 18 },
   later: { alignItems: 'center', paddingTop: spacing.sm },
 });

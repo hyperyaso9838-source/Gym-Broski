@@ -1,7 +1,7 @@
 {
   "name": "ideavo-expo-template",
   "main": "expo-router/entry",
-  "version": "1.0.5",
+  "version": "1.0.7",
   "private": true,
   "scripts": {
     "dev": "EXPO_NO_TELEMETRY=1 expo start --tunnel --port 4000",
@@ -17,6 +17,7 @@
     "@react-navigation/bottom-tabs": "^7.2.0",
     "@react-navigation/native": "^7.0.14",
     "expo": "^54.0.0",
+    "expo-application": "~7.0.8",
     "expo-blur": "~15.0.3",
     "expo-camera": "~17.0.1",
     "expo-constants": "~18.0.2",
