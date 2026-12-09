@@ -293,7 +293,7 @@ export const INDIAN_FOOD_SEEDS: FoodSeed[] = [
 const ALIAS_GROUPS: string[][] = [
   ['dal', 'daal', 'dhal', 'dall', 'dhal'],
   ['roti', 'chapati', 'chapatti', 'chapathi', 'phulka'],
-  ['curd', 'dahi', 'yogurt', 'yoghurt'],
+  ['dahi', 'curd', 'yogurt', 'yoghurt'],
   ['paneer', 'panir', 'panner'],
   ['biryani', 'biriyani', 'biriani'],
   ['dosa', 'dosai', 'dosha'],

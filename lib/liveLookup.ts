@@ -53,7 +53,7 @@ function resolveGroqApiKey(): string {
  * disabled via `thinkingBudget: 0` so responses come back fast instead of
  * timing out while the model "thinks".
  */
-const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite'] as const;
+const GEMINI_MODELS = ['gemini-3.5-flash', 'gemini-3.5-flash-lite'] as const;
 
 function geminiUrl(model: string): string {
   return `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
