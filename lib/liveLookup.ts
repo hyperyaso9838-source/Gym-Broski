@@ -739,3 +739,75 @@ export async function lookupExercisesCached(query: string): Promise<LiveExercise
   if (found.length) await writeCache(EXERCISE_CACHE_KEY, term, found);
   return found;
 }
+
+/* -------------------------------------------------------------------------- */
+/* Exercise tutorials                                                          */
+/* -------------------------------------------------------------------------- */
+
+export interface GeneratedTutorial {
+  steps: string[];
+  breathing: string;
+  mistakes: string[];
+  primaryMuscles: string[];
+  secondaryMuscles: string[];
+}
+
+const TUTORIAL_PROMPT = (input: {
+  name: string;
+  muscle: string;
+  equipment?: string;
+}) =>
+  `Reply with ONLY a json object, no other text. Use exactly this shape:
+{"steps":["Set up…","Lower…","Press…"],"breathing":"Inhale on the way down, exhale as you press.","mistakes":["Bouncing the weight.","Flaring the elbows.","Cutting the range short."],"primaryMuscles":["Chest"],"secondaryMuscles":["Front Delts","Triceps"]}
+Write a concise gym form tutorial for the exercise "${input.name}" (primary group: ${input.muscle}${
+    input.equipment ? `, equipment: ${input.equipment}` : ''
+  }). Provide 3 to 4 short setup-and-execution steps, one breathing cue, and 2 to 4 common mistakes to avoid. Use these exact muscle names where relevant: Chest, Front Delts, Side Delts, Rear Delts, Biceps, Triceps, Forearms, Abs, Obliques, Quads, Hamstrings, Glutes, Calves, Traps, Lats, Upper Back, Lower Back.`;
+
+/**
+ * Asks Gemini for a structured form tutorial for an exercise that has no
+ * hand-written entry. Throws a {@link LiveLookupError} when the AI is
+ * unavailable or returns something unusable.
+ */
+export async function generateExerciseTutorial(input: {
+  name: string;
+  muscle: string;
+  equipment?: string;
+}): Promise<GeneratedTutorial> {
+  const payload = await geminiJson(TUTORIAL_PROMPT(input));
+  const record = asRecord(payload);
+  if (!record) {
+    throw new LiveLookupError('Google AI returned an unusable tutorial.');
+  }
+
+  const steps = (Array.isArray(record.steps) ? record.steps : [])
+    .map((step) => str(step))
+    .filter(Boolean)
+    .slice(0, 4);
+  const mistakes = (Array.isArray(record.mistakes) ? record.mistakes : [])
+    .map((mistake) => str(mistake))
+    .filter(Boolean)
+    .slice(0, 4);
+  const breathing = str(record.breathing);
+
+  if (steps.length < 2) {
+    throw new LiveLookupError('Google AI returned an incomplete tutorial.');
+  }
+
+  const muscleList = (value: unknown): string[] =>
+    (Array.isArray(value) ? value : [])
+      .map((item) => str(item))
+      .filter(Boolean)
+      .slice(0, 6);
+
+  return {
+    steps,
+    breathing:
+      breathing || 'Exhale through the hardest part of the rep, inhale on the way back.',
+    mistakes:
+      mistakes.length > 0
+        ? mistakes
+        : ['Using momentum.', 'Cutting the range short.'],
+    primaryMuscles: muscleList(record.primaryMuscles),
+    secondaryMuscles: muscleList(record.secondaryMuscles),
+  };
+}

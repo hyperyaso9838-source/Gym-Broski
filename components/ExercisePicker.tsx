@@ -12,6 +12,7 @@ import {
 import {
   AlertTriangle,
   Dumbbell,
+  Info,
   Plus,
   Search,
   Smartphone,
@@ -22,6 +23,7 @@ import {
 import { colors, radius, spacing } from '@/lib/theme';
 import { AppText } from './AppText';
 import { Input } from './Input';
+import { ExerciseTutorialModal, TutorialTarget } from './ExerciseTutorialModal';
 import { EXERCISE_LIBRARY, MUSCLE_GROUPS } from '@/lib/exercises';
 import { Muscle } from '@/lib/types';
 import {
@@ -72,6 +74,11 @@ export function ExercisePicker({
   const [searchError, setSearchError] = useState<string | null>(null);
   const [customName, setCustomName] = useState('');
   const [customMuscle, setCustomMuscle] = useState<Muscle>('Chest');
+  const [tutorialTarget, setTutorialTarget] = useState<TutorialTarget | null>(null);
+
+  const openTutorial = (name: string, muscle: Muscle, equipment?: string) => {
+    setTutorialTarget({ name, muscle, equipment });
+  };
 
   useEffect(() => {
     if (!visible) {
@@ -296,6 +303,17 @@ export function ExercisePicker({
                       </View>
                     ) : null}
                   </View>
+                  <Pressable
+                    onPress={() =>
+                      openTutorial(exercise.name, exercise.muscle, exercise.equipment)
+                    }
+                    accessibilityRole="button"
+                    accessibilityLabel={`How to do ${exercise.name}`}
+                    hitSlop={8}
+                    style={styles.tutorialButton}
+                  >
+                    <Info size={16} color={colors.textMuted} />
+                  </Pressable>
                   <Plus size={16} color={colors.textFaint} />
                 </Pressable>
               );
@@ -321,6 +339,9 @@ export function ExercisePicker({
                     form={exercise.form}
                     badge={exercise.detail}
                     onPress={() => onAdd(exercise.name, exercise.muscle)}
+                    onTutorial={() =>
+                      openTutorial(exercise.name, exercise.muscle, exercise.equipment)
+                    }
                   />
                 ))}
 
@@ -342,6 +363,9 @@ export function ExercisePicker({
                     form={exercise.form}
                     badge={exercise.detail}
                     onPress={() => onAdd(exercise.name, exercise.muscle)}
+                    onTutorial={() =>
+                      openTutorial(exercise.name, exercise.muscle, exercise.equipment)
+                    }
                   />
                 ))}
 
@@ -370,6 +394,9 @@ export function ExercisePicker({
                     form={exercise.form}
                     badge={exercise.detail}
                     onPress={() => onAdd(exercise.name, exercise.muscle)}
+                    onTutorial={() =>
+                      openTutorial(exercise.name, exercise.muscle, exercise.equipment)
+                    }
                   />
                 ))}
 
@@ -445,6 +472,12 @@ export function ExercisePicker({
           </View>
         </KeyboardAvoidingView>
       </View>
+
+      <ExerciseTutorialModal
+        visible={Boolean(tutorialTarget)}
+        exercise={tutorialTarget}
+        onClose={() => setTutorialTarget(null)}
+      />
     </Modal>
   );
 }
@@ -456,6 +489,7 @@ function ExerciseRow({
   form,
   badge,
   onPress,
+  onTutorial,
 }: {
   name: string;
   group: string;
@@ -463,6 +497,7 @@ function ExerciseRow({
   form?: string;
   badge?: string;
   onPress: () => void;
+  onTutorial: () => void;
 }) {
   return (
     <Pressable
@@ -499,6 +534,15 @@ function ExerciseRow({
           </AppText>
         ) : null}
       </View>
+      <Pressable
+        onPress={onTutorial}
+        accessibilityRole="button"
+        accessibilityLabel={`How to do ${name}`}
+        hitSlop={8}
+        style={styles.tutorialButton}
+      >
+        <Info size={16} color={colors.textMuted} />
+      </Pressable>
       <Plus size={16} color={colors.textFaint} />
     </Pressable>
   );
@@ -588,6 +632,16 @@ const styles = StyleSheet.create({
     minHeight: 62,
   },
   pickerRowPressed: { backgroundColor: colors.cardAlt },
+  tutorialButton: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.cardAlt,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
   pickerIcon: {
     width: 36,
     height: 36,

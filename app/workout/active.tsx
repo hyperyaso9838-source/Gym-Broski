@@ -19,6 +19,7 @@ import {
   Clock,
   Dumbbell,
   Flame,
+  Info,
   Minus,
   Plus,
   Trash2,
@@ -32,6 +33,9 @@ import { Button } from '@/components/Button';
 import { Card } from '@/components/Card';
 import { Skeleton } from '@/components/Skeleton';
 import { ExercisePicker } from '@/components/ExercisePicker';
+import { ExerciseTutorialModal, TutorialTarget } from '@/components/ExerciseTutorialModal';
+import { MuscleHeatmap } from '@/components/MuscleHeatmap';
+import { computeMuscleIntensity } from '@/lib/muscleIntensity';
 import {
   ExerciseLog,
   Muscle,
@@ -112,6 +116,7 @@ export default function ActiveWorkoutScreen() {
   const [rest, setRest] = useState(0);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [removeTarget, setRemoveTarget] = useState<ExerciseLog | null>(null);
+  const [tutorialTarget, setTutorialTarget] = useState<TutorialTarget | null>(null);
 
   const toggleCollapsed = (exerciseId: string) => {
     haptic('light');
@@ -541,6 +546,21 @@ export default function ActiveWorkoutScreen() {
                       <Pressable
                         onPress={() => {
                           haptic('light');
+                          setTutorialTarget({
+                            name: exercise.name,
+                            muscle: exercise.muscle,
+                          });
+                        }}
+                        accessibilityRole="button"
+                        accessibilityLabel={`How to do ${exercise.name}`}
+                        style={styles.tutorialButton}
+                        hitSlop={6}
+                      >
+                        <Info size={15} color={colors.accent} />
+                      </Pressable>
+                      <Pressable
+                        onPress={() => {
+                          haptic('light');
                           setRemoveTarget(exercise);
                         }}
                         accessibilityRole="button"
@@ -715,6 +735,12 @@ export default function ActiveWorkoutScreen() {
         injuries={data.profile?.injuries ?? []}
         onClose={() => setPickerOpen(false)}
         onAdd={addExercise}
+      />
+
+      <ExerciseTutorialModal
+        visible={Boolean(tutorialTarget)}
+        exercise={tutorialTarget}
+        onClose={() => setTutorialTarget(null)}
       />
     </SafeAreaView>
   );
@@ -1003,6 +1029,10 @@ function SummaryView({
   onDone: () => void;
 }) {
   const totalSets = session.exercises.reduce((sum, ex) => sum + ex.sets.length, 0);
+  const intensity = useMemo(
+    () => computeMuscleIntensity(session.exercises),
+    [session.exercises]
+  );
   return (
     <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
       <ScrollView contentContainerStyle={styles.summaryScroll} showsVerticalScrollIndicator={false}>
@@ -1060,25 +1090,15 @@ function SummaryView({
           </View>
 
           <Card style={styles.muscleCard}>
-            <AppText variant="label" tone="muted">
-              Muscle groups targeted
-            </AppText>
-            <View style={styles.muscleWrap}>
-              {session.muscles.length === 0 ? (
-                <AppText variant="small" tone="faint">
-                  No muscle groups logged.
-                </AppText>
-              ) : (
-                session.muscles.map((muscle) => (
-                  <View key={muscle} style={styles.summaryMuscle}>
-                    <Check size={12} color={colors.accent} strokeWidth={3} />
-                    <AppText variant="small" tone="accent" style={styles.summaryMuscleText}>
-                      {muscle}
-                    </AppText>
-                  </View>
-                ))
-              )}
+            <View style={styles.muscleCardHeader}>
+              <AppText variant="label" tone="muted">
+                Muscle intensity
+              </AppText>
+              <AppText variant="caption" tone="faint">
+                Effective working sets · primary 1×, synergists 0.5×
+              </AppText>
             </View>
+            <MuscleHeatmap intensity={intensity} />
           </Card>
 
           <Card style={styles.summaryList}>
@@ -1326,6 +1346,16 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  tutorialButton: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.accentSoft,
+    borderWidth: 1,
+    borderColor: 'rgba(255,107,0,0.3)',
   },
   chevronButton: {
     width: 30,
@@ -1575,6 +1605,7 @@ const styles = StyleSheet.create({
   },
   summaryStatValue: { fontVariant: ['tabular-nums'], marginTop: 2 },
   muscleCard: { alignSelf: 'stretch', gap: spacing.md },
+  muscleCardHeader: { gap: 2 },
   muscleWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
   summaryMuscle: {
     flexDirection: 'row',
