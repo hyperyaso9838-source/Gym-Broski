@@ -104,6 +104,7 @@ export async function resolveExerciseTutorial(
       breathing: generated.breathing,
       mistakes: generated.mistakes,
       source: 'ai',
+      youtubeVideoId: generated.youtubeVideoId,
     };
     await cacheTutorial(tutorial);
     return tutorial;

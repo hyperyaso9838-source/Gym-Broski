@@ -15,7 +15,7 @@ import {
   Wind,
   X,
 } from 'lucide-react-native';
-import { ExerciseTutorial } from '@/data/exerciseTutorials';
+import { ExerciseTutorial, resolveVideoUrl } from '@/data/exerciseTutorials';
 import { previewIntensity } from '@/lib/muscleIntensity';
 import { resolveExerciseTutorial } from '@/lib/tutorialCache';
 import { Muscle } from '@/lib/types';
@@ -65,8 +65,18 @@ export function ExerciseTutorialModal({ visible, exercise, onClose }: Props) {
   const openVideo = () => {
     if (!exercise) return;
     haptic('light');
-    const query = encodeURIComponent(`${exercise.name} proper form tutorial`);
-    void Linking.openURL(`https://www.youtube.com/results?search_query=${query}`);
+    const url = resolveVideoUrl({
+      name: exercise.name,
+      youtubeVideoId: tutorial?.youtubeVideoId,
+    });
+    void Linking.openURL(url).catch(() => {
+      // No YouTube app / handler — fall back to the search page.
+      void Linking.openURL(
+        `https://www.youtube.com/results?search_query=${encodeURIComponent(
+          `${exercise.name} proper form tutorial`
+        )}`
+      );
+    });
   };
 
   return (
@@ -152,6 +162,25 @@ export function ExerciseTutorialModal({ visible, exercise, onClose }: Props) {
                 </View>
               </View>
 
+              <Pressable
+                onPress={openVideo}
+                accessibilityRole="button"
+                accessibilityLabel={`Watch a form video for ${exercise?.name ?? 'this exercise'}`}
+                style={styles.videoButton}
+              >
+                <View style={styles.videoIcon}>
+                  <Play size={15} color={colors.white} fill={colors.white} />
+                </View>
+                <View style={styles.videoTextWrap}>
+                  <AppText variant="body" style={styles.videoText}>
+                    Watch Form Video
+                  </AppText>
+                  <AppText variant="caption" style={styles.videoSub}>
+                    Opens the form tutorial in YouTube
+                  </AppText>
+                </View>
+              </Pressable>
+
               <View style={styles.section}>
                 <AppText variant="label" tone="muted">
                   Setup &amp; execution
@@ -202,18 +231,6 @@ export function ExerciseTutorialModal({ visible, exercise, onClose }: Props) {
                   a tailored tutorial — it will be saved for next time.
                 </AppText>
               ) : null}
-
-              <Pressable
-                onPress={openVideo}
-                accessibilityRole="button"
-                accessibilityLabel={`Watch a form video for ${exercise?.name ?? 'this exercise'}`}
-                style={styles.videoButton}
-              >
-                <Play size={17} color={colors.onAccent} fill={colors.onAccent} />
-                <AppText variant="body" style={styles.videoText}>
-                  Watch Form Video
-                </AppText>
-              </Pressable>
             </ScrollView>
           )}
         </View>
@@ -327,12 +344,24 @@ const styles = StyleSheet.create({
   videoButton: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing.sm,
-    minHeight: 54,
-    borderRadius: radius.md,
-    backgroundColor: colors.accent,
+    justifyContent: 'flex-start',
+    gap: spacing.md,
+    minHeight: 58,
+    borderRadius: radius.lg,
+    paddingHorizontal: spacing.lg,
+    backgroundColor: '#EF4444',
     marginTop: spacing.xs,
   },
-  videoText: { color: colors.onAccent, fontWeight: '800' },
+  videoIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: 'rgba(0,0,0,0.25)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingLeft: 2,
+  },
+  videoTextWrap: { flex: 1, gap: 1 },
+  videoText: { color: colors.white, fontWeight: '800' },
+  videoSub: { color: 'rgba(255,255,255,0.85)', fontSize: 10 },
 });

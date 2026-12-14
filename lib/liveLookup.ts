@@ -750,6 +750,8 @@ export interface GeneratedTutorial {
   mistakes: string[];
   primaryMuscles: string[];
   secondaryMuscles: string[];
+  /** A direct YouTube video id, when the model is confident one exists. */
+  youtubeVideoId?: string;
 }
 
 const TUTORIAL_PROMPT = (input: {
@@ -758,10 +760,10 @@ const TUTORIAL_PROMPT = (input: {
   equipment?: string;
 }) =>
   `Reply with ONLY a json object, no other text. Use exactly this shape:
-{"steps":["Set up…","Lower…","Press…"],"breathing":"Inhale on the way down, exhale as you press.","mistakes":["Bouncing the weight.","Flaring the elbows.","Cutting the range short."],"primaryMuscles":["Chest"],"secondaryMuscles":["Front Delts","Triceps"]}
+{"steps":["Set up…","Lower…","Press…"],"breathing":"Inhale on the way down, exhale as you press.","mistakes":["Bouncing the weight.","Flaring the elbows.","Cutting the range short."],"primaryMuscles":["Chest"],"secondaryMuscles":["Front Delts","Triceps"],"youtubeVideoId":""}
 Write a concise gym form tutorial for the exercise "${input.name}" (primary group: ${input.muscle}${
     input.equipment ? `, equipment: ${input.equipment}` : ''
-  }). Provide 3 to 4 short setup-and-execution steps, one breathing cue, and 2 to 4 common mistakes to avoid. Use these exact muscle names where relevant: Chest, Front Delts, Side Delts, Rear Delts, Biceps, Triceps, Forearms, Abs, Obliques, Quads, Hamstrings, Glutes, Calves, Traps, Lats, Upper Back, Lower Back.`;
+  }). Provide 3 to 4 short setup-and-execution steps, one breathing cue, and 2 to 4 common mistakes to avoid. Use these exact muscle names where relevant: Chest, Front Delts, Side Delts, Rear Delts, Biceps, Triceps, Forearms, Abs, Obliques, Quads, Hamstrings, Glutes, Calves, Traps, Lats, Upper Back, Lower Back. Put a real, public YouTube video id for a form tutorial in youtubeVideoId only if you are certain it exists; otherwise leave it as an empty string.`;
 
 /**
  * Asks Gemini for a structured form tutorial for an exercise that has no
@@ -809,5 +811,60 @@ export async function generateExerciseTutorial(input: {
         : ['Using momentum.', 'Cutting the range short.'],
     primaryMuscles: muscleList(record.primaryMuscles),
     secondaryMuscles: muscleList(record.secondaryMuscles),
+    youtubeVideoId: str(record.youtubeVideoId) || undefined,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Recipe-assisted dish estimator                                              */
+/* -------------------------------------------------------------------------- */
+
+const RECIPE_PROMPT = (name: string, recipe: string) =>
+  `Reply with ONLY a json object, no other text. Use exactly this shape:
+{"name":"Nimona","servingSize":"1 bowl (180 g)","calories":310,"protein":9,"carbs":28,"fat":18,"description":"Green pea paste curry cooked with potatoes, mustard oil and spices."}
+The user is logging a regional Indian dish the app could not find. Dish name: "${name}". Recipe / ingredients / preparation the user described: "${recipe}".
+Estimate realistic per-serving nutrition for ONE typical Indian serving (a katori/bowl, roughly 150-200 g unless the dish is clearly a bread, sweet or drink). Return the corrected dish name, a short servingSize description, and calories, protein, carbs and fat in grams as numbers only. Keep the description to one short sentence covering the key ingredients.`;
+
+/**
+ * Asks Gemini to estimate the macros of a regional dish from the user's own
+ * recipe/ingredient description. Throws a {@link LiveLookupError} when the AI
+ * is unavailable or the reply is unusable.
+ */
+export async function estimateDishFromRecipe(input: {
+  name: string;
+  recipe: string;
+}): Promise<LiveFood> {
+  const name = input.name.trim();
+  const recipe = input.recipe.trim();
+  if (!name) {
+    throw new LiveLookupError('Add the dish name before asking AI to estimate it.');
+  }
+
+  const payload = await geminiJson(RECIPE_PROMPT(name, recipe || name));
+  const record = asRecord(payload);
+  if (!record) {
+    throw new LiveLookupError('Google AI returned an unusable estimate.');
+  }
+
+  const calories = num(record.calories ?? record.kcal ?? record.energy);
+  if (calories <= 0) {
+    throw new LiveLookupError(
+      'Google AI could not estimate calories for that dish. Add the main ingredients and try again.'
+    );
+  }
+
+  const resolvedName = str(record.name ?? record.dish) || name;
+  return {
+    id: `ai-recipe-${normalizeTitle(resolvedName).replace(/\s+/g, '-')}`,
+    name: resolvedName,
+    servingSize: str(record.servingSize ?? record.serving_size ?? record.serving) || '1 bowl (180 g)',
+    calories: Math.round(calories),
+    protein: Math.round(num(record.protein) * 10) / 10,
+    carbs: Math.round(num(record.carbs) * 10) / 10,
+    fat: Math.round(num(record.fat) * 10) / 10,
+    description:
+      str(record.description ?? record.desc) ||
+      (recipe ? `Estimated from your recipe: ${recipe}` : ''),
+    source: 'ai',
   };
 }

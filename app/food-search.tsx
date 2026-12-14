@@ -13,6 +13,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams } from 'expo-router';
 import {
   AlertCircle,
+  ChefHat,
   Clock,
   Globe2,
   Minus,
@@ -41,6 +42,7 @@ import {
 } from '@/lib/foodDb';
 import { FoodItem, MEAL_TYPES, MealType } from '@/lib/types';
 import { haptic } from '@/lib/haptics';
+import { estimateDishFromRecipe } from '@/lib/liveLookup';
 import {
   TieredFood,
   searchFoodsTiered,
@@ -146,7 +148,13 @@ export default function FoodSearchScreen() {
   const [selectedFood, setSelectedFood] = useState<FoodItem | null>(null);
   const [portionUnit, setPortionUnit] = useState<PortionUnit>('bowl');
   const [portionAmount, setPortionAmount] = useState(1);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiName, setAiName] = useState('');
+  const [aiRecipe, setAiRecipe] = useState('');
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
   const requestId = useRef(0);
+  const scrollRef = useRef<ScrollView>(null);
 
   // Local fuzzy matches — always available, even fully offline.
   const localResults = useMemo(
@@ -289,6 +297,10 @@ export default function FoodSearchScreen() {
     setSelectedFood(item);
     setPortionUnit('bowl');
     setPortionAmount(1);
+    // Bring the freshly revealed quantity selector into view.
+    requestAnimationFrame(() =>
+      scrollRef.current?.scrollTo({ y: 0, animated: true })
+    );
   };
 
   const portionDef =
@@ -372,6 +384,72 @@ export default function FoodSearchScreen() {
       const next = Math.round((prev + delta) * 10) / 10;
       return Math.max(portionUnit === 'grams' ? 10 : 0.5, Math.min(2000, next));
     });
+  };
+
+  const openAiEstimator = () => {
+    haptic('light');
+    setAiError(null);
+    if (!aiName.trim()) setAiName(query.trim());
+    setAiOpen(true);
+  };
+
+  /**
+   * Sends the dish name plus the user's own recipe/ingredient description to
+   * Gemini, shares the estimate with the community and opens the portion
+   * selector for the newly estimated dish.
+   */
+  const runAiEstimate = async () => {
+    const name = aiName.trim() || query.trim();
+    if (name.length < 2) {
+      setAiError('Type the dish name first.');
+      return;
+    }
+    haptic('light');
+    setAiLoading(true);
+    setAiError(null);
+    try {
+      const dish = await estimateDishFromRecipe({ name, recipe: aiRecipe.trim() });
+      const item: FoodItem = {
+        id: dish.id,
+        name: dish.name,
+        brand: 'AI ESTIMATE',
+        serving: dish.servingSize || '1 bowl (180 g)',
+        calories: dish.calories,
+        protein: dish.protein,
+        carbs: dish.carbs,
+        fat: dish.fat,
+        description: dish.description,
+        category: 'Live',
+        source: 'live',
+        tier: 'live',
+        origin: 'AI',
+        allergens: detectAllergens(`${dish.name} ${dish.description}`),
+        dietFlags: ['none'],
+        mealFit: MEAL_TYPES,
+      };
+      void shareDish({
+        name: dish.name,
+        servingSize: item.serving,
+        calories: dish.calories,
+        protein: dish.protein,
+        carbs: dish.carbs,
+        fat: dish.fat,
+        description: dish.description,
+        origin: 'live',
+      });
+      addRecentSearch(dish.name);
+      setAiOpen(false);
+      setAiRecipe('');
+      setAiError(null);
+      openPortion(item);
+      showToast(`${dish.name} estimated by AI — set your portion.`, 'success');
+    } catch (error) {
+      setAiError(
+        error instanceof Error ? error.message : 'Google AI could not estimate that dish.'
+      );
+    } finally {
+      setAiLoading(false);
+    }
   };
 
   const logCustomDish = () => {
@@ -572,23 +650,22 @@ export default function FoodSearchScreen() {
         </View>
 
         <ScrollView
+          ref={scrollRef}
           contentContainerStyle={styles.scroll}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-          <View style={styles.portionCard}>
-            <View style={styles.portionHeader}>
-              <View style={styles.portionHeaderText}>
-                <AppText variant="label" tone="muted">
-                  Quantity &amp; unit
-                </AppText>
-                <AppText variant="caption" tone="faint" numberOfLines={1}>
-                  {selectedFood
-                    ? selectedFood.name
-                    : 'Pick a food below, then set your portion'}
-                </AppText>
-              </View>
-              {selectedFood ? (
+          {selectedFood ? (
+            <View style={styles.portionCard}>
+              <View style={styles.portionHeader}>
+                <View style={styles.portionHeaderText}>
+                  <AppText variant="label" tone="muted">
+                    Quantity &amp; unit
+                  </AppText>
+                  <AppText variant="caption" tone="faint" numberOfLines={1}>
+                    {selectedFood.name}
+                  </AppText>
+                </View>
                 <Pressable
                   onPress={() => setSelectedFood(null)}
                   accessibilityRole="button"
@@ -597,125 +674,178 @@ export default function FoodSearchScreen() {
                 >
                   <X size={15} color={colors.textMuted} />
                 </Pressable>
-              ) : null}
-            </View>
+              </View>
 
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.unitRow}
-            >
-              {PORTION_UNITS.map((unit) => {
-                const active = unit.key === portionUnit;
-                return (
-                  <Pressable
-                    key={unit.key}
-                    onPress={() => {
-                      haptic('light');
-                      setPortionUnit(unit.key);
-                      setPortionAmount(unit.defaultAmount);
-                    }}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: active }}
-                    accessibilityLabel={`Use ${unit.label}`}
-                    style={[styles.unitPill, active && styles.unitPillActive]}
-                  >
-                    <AppText
-                      variant="caption"
-                      tone={active ? 'default' : 'muted'}
-                      style={[styles.unitPillText, active && styles.unitPillTextActive]}
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.unitRow}
+              >
+                {PORTION_UNITS.map((unit) => {
+                  const active = unit.key === portionUnit;
+                  return (
+                    <Pressable
+                      key={unit.key}
+                      onPress={() => {
+                        haptic('light');
+                        setPortionUnit(unit.key);
+                        setPortionAmount(unit.defaultAmount);
+                      }}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      accessibilityLabel={`Use ${unit.label}`}
+                      style={[styles.unitPill, active && styles.unitPillActive]}
                     >
-                      {unit.label}
-                    </AppText>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
+                      <AppText
+                        variant="caption"
+                        tone={active ? 'default' : 'muted'}
+                        style={[styles.unitPillText, active && styles.unitPillTextActive]}
+                      >
+                        {unit.label}
+                      </AppText>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
 
-            <View style={styles.stepperRow}>
-              <Pressable
-                onPress={() => stepPortion(-portionDef.step)}
-                accessibilityRole="button"
-                accessibilityLabel="Decrease quantity"
-                style={styles.stepButton}
-              >
-                <Minus size={16} color={colors.text} />
-              </Pressable>
-              <View style={styles.amountWrap}>
-                <TextInput
-                  value={formatAmount(portionAmount)}
-                  onChangeText={(text) => {
-                    const parsed = parseNumber(text);
-                    setPortionAmount(parsed > 0 ? Math.round(parsed * 10) / 10 : 0);
+              <View style={styles.stepperRow}>
+                <Pressable
+                  onPress={() => stepPortion(-portionDef.step)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Decrease quantity"
+                  style={styles.stepButton}
+                >
+                  <Minus size={16} color={colors.text} />
+                </Pressable>
+                <View style={styles.amountWrap}>
+                  <TextInput
+                    value={formatAmount(portionAmount)}
+                    onChangeText={(text) => {
+                      const parsed = parseNumber(text);
+                      setPortionAmount(parsed > 0 ? Math.round(parsed * 10) / 10 : 0);
+                    }}
+                    keyboardType="decimal-pad"
+                    inputMode="decimal"
+                    style={styles.amountInput}
+                    selectionColor={colors.accent}
+                    accessibilityLabel="Quantity amount"
+                    maxLength={6}
+                  />
+                  <AppText variant="caption" tone="faint" style={styles.amountHint}>
+                    {portionDef.hint}
+                  </AppText>
+                </View>
+                <Pressable
+                  onPress={() => stepPortion(portionDef.step)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Increase quantity"
+                  style={styles.stepButton}
+                >
+                  <Plus size={16} color={colors.text} />
+                </Pressable>
+              </View>
+
+              <View style={styles.macroPreview}>
+                <View style={styles.macroPreviewItem}>
+                  <AppText variant="h3" style={styles.macroPreviewValue}>
+                    {portionCalories}
+                  </AppText>
+                  <AppText variant="caption" tone="faint">
+                    kcal
+                  </AppText>
+                </View>
+                <View style={styles.macroPreviewItem}>
+                  <AppText variant="small" style={styles.macroPreviewValue}>
+                    {portionProtein}g
+                  </AppText>
+                  <AppText variant="caption" tone="faint">
+                    Protein
+                  </AppText>
+                </View>
+                <View style={styles.macroPreviewItem}>
+                  <AppText variant="small" style={styles.macroPreviewValue}>
+                    {portionCarbs}g
+                  </AppText>
+                  <AppText variant="caption" tone="faint">
+                    Carbs
+                  </AppText>
+                </View>
+                <View style={styles.macroPreviewItem}>
+                  <AppText variant="small" style={styles.macroPreviewValue}>
+                    {portionFat}g
+                  </AppText>
+                  <AppText variant="caption" tone="faint">
+                    Fat
+                  </AppText>
+                </View>
+              </View>
+
+              <Button
+                label={`Add ${portionLabel} to ${meal}`}
+                onPress={logSelectedFood}
+                disabled={portionAmount <= 0}
+                icon={<Plus size={16} color={colors.onAccent} />}
+                size="md"
+              />
+            </View>
+          ) : null}
+
+          {aiOpen ? (
+            <View style={styles.aiCard}>
+              <View style={styles.aiHeader}>
+                <View style={styles.aiIcon}>
+                  <ChefHat size={17} color={colors.accent} />
+                </View>
+                <View style={styles.aiHeaderText}>
+                  <AppText variant="h3">Explain dish / recipe to AI</AppText>
+                  <AppText variant="caption" tone="faint">
+                    Tell Gemini the ingredients and it estimates the macros per bowl
+                  </AppText>
+                </View>
+                <Pressable
+                  onPress={() => {
+                    setAiOpen(false);
+                    setAiError(null);
                   }}
-                  keyboardType="decimal-pad"
-                  inputMode="decimal"
-                  style={styles.amountInput}
-                  selectionColor={colors.accent}
-                  accessibilityLabel="Quantity amount"
-                  maxLength={6}
-                />
-                <AppText variant="caption" tone="faint" style={styles.amountHint}>
-                  {portionDef.hint}
-                </AppText>
+                  accessibilityRole="button"
+                  accessibilityLabel="Close AI recipe estimator"
+                  hitSlop={8}
+                >
+                  <X size={16} color={colors.textMuted} />
+                </Pressable>
               </View>
-              <Pressable
-                onPress={() => stepPortion(portionDef.step)}
-                accessibilityRole="button"
-                accessibilityLabel="Increase quantity"
-                style={styles.stepButton}
-              >
-                <Plus size={16} color={colors.text} />
-              </Pressable>
+              <Input
+                label="Dish name"
+                value={aiName}
+                onChangeText={setAiName}
+                placeholder="Nimona"
+                autoCapitalize="words"
+              />
+              <Input
+                label="Main ingredients / preparation"
+                value={aiRecipe}
+                onChangeText={setAiRecipe}
+                placeholder="Green peas paste cooked with potatoes, mustard oil and spices"
+                autoCapitalize="none"
+                multiline
+              />
+              {aiError ? (
+                <View style={styles.aiError}>
+                  <AlertCircle size={14} color={colors.danger} />
+                  <AppText variant="caption" tone="danger" style={styles.aiErrorText}>
+                    {aiError}
+                  </AppText>
+                </View>
+              ) : null}
+              <Button
+                label={aiLoading ? 'Estimating…' : 'Estimate with AI'}
+                onPress={runAiEstimate}
+                loading={aiLoading}
+                disabled={aiLoading}
+                icon={<Sparkles size={16} color={colors.onAccent} />}
+              />
             </View>
-
-            <View style={styles.macroPreview}>
-              <View style={styles.macroPreviewItem}>
-                <AppText variant="h3" style={styles.macroPreviewValue}>
-                  {selectedFood ? portionCalories : 0}
-                </AppText>
-                <AppText variant="caption" tone="faint">
-                  kcal
-                </AppText>
-              </View>
-              <View style={styles.macroPreviewItem}>
-                <AppText variant="small" style={styles.macroPreviewValue}>
-                  {selectedFood ? portionProtein : 0}g
-                </AppText>
-                <AppText variant="caption" tone="faint">
-                  Protein
-                </AppText>
-              </View>
-              <View style={styles.macroPreviewItem}>
-                <AppText variant="small" style={styles.macroPreviewValue}>
-                  {selectedFood ? portionCarbs : 0}g
-                </AppText>
-                <AppText variant="caption" tone="faint">
-                  Carbs
-                </AppText>
-              </View>
-              <View style={styles.macroPreviewItem}>
-                <AppText variant="small" style={styles.macroPreviewValue}>
-                  {selectedFood ? portionFat : 0}g
-                </AppText>
-                <AppText variant="caption" tone="faint">
-                  Fat
-                </AppText>
-              </View>
-            </View>
-
-            <Button
-              label={
-                selectedFood
-                  ? `Log ${portionLabel} to ${meal}`
-                  : 'Select a food to log'
-              }
-              onPress={logSelectedFood}
-              disabled={!selectedFood || portionAmount <= 0}
-              icon={<Plus size={16} color={colors.onAccent} />}
-              size="md"
-            />
-          </View>
+          ) : null}
           {manualOpen ? (            <View style={styles.manualCard}>
               <View style={styles.manualHeader}>
                 <View style={styles.manualIcon}>
@@ -803,25 +933,51 @@ export default function FoodSearchScreen() {
               </View>
             </View>
           ) : (
-            <Pressable
-              onPress={() => {
-                haptic('light');
-                setManualOpen(true);
-              }}
-              style={styles.manualPrompt}
-              accessibilityRole="button"
-              accessibilityLabel="Add food manually"
-            >
-              <PenLine size={16} color={colors.accent} />
-              <View style={styles.manualPromptText}>
-                <AppText variant="small" style={styles.manualPromptTitle}>
-                  Can’t find it? Add it manually
-                </AppText>
-                <AppText variant="caption" tone="faint">
-                  Enter your own calories and macros — never get stuck
-                </AppText>
-              </View>
-            </Pressable>
+            <View style={styles.helpCard}>
+              <AppText variant="label" tone="muted">
+                Can’t find it?
+              </AppText>
+              <Pressable
+                onPress={openAiEstimator}
+                style={styles.helpRow}
+                accessibilityRole="button"
+                accessibilityLabel="Explain dish or recipe to AI"
+              >
+                <View style={styles.helpIcon}>
+                  <ChefHat size={16} color={colors.accent} />
+                </View>
+                <View style={styles.manualPromptText}>
+                  <AppText variant="small" style={styles.manualPromptTitle}>
+                    Explain dish / recipe to AI
+                  </AppText>
+                  <AppText variant="caption" tone="faint">
+                    Describe the ingredients — Gemini estimates the macros per bowl
+                  </AppText>
+                </View>
+                <Sparkles size={15} color={colors.accent} />
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  haptic('light');
+                  setManualOpen(true);
+                }}
+                style={styles.helpRow}
+                accessibilityRole="button"
+                accessibilityLabel="Add food manually"
+              >
+                <View style={styles.helpIcon}>
+                  <PenLine size={16} color={colors.textMuted} />
+                </View>
+                <View style={styles.manualPromptText}>
+                  <AppText variant="small" style={styles.manualPromptTitle}>
+                    Add it manually
+                  </AppText>
+                  <AppText variant="caption" tone="faint">
+                    Enter your own calories and macros — never get stuck
+                  </AppText>
+                </View>
+              </Pressable>
+            </View>
           )}
 
           {!query.trim() && favorites.length > 0 ? (
@@ -1024,6 +1180,29 @@ export default function FoodSearchScreen() {
                 </View>
               ) : null}
 
+              {!liveLoading &&
+              !searchError &&
+              query.trim().length >= 2 &&
+              tieredItems.length === 0 ? (
+                <Pressable
+                  onPress={openAiEstimator}
+                  accessibilityRole="button"
+                  accessibilityLabel="Explain this dish to AI"
+                  style={styles.aiNudge}
+                >
+                  <ChefHat size={16} color={colors.accent} />
+                  <View style={styles.manualPromptText}>
+                    <AppText variant="small" style={styles.manualPromptTitle}>
+                      Regional dish? Explain it to AI
+                    </AppText>
+                    <AppText variant="caption" tone="faint">
+                      Add the ingredients of “{query.trim()}” and Gemini estimates it
+                    </AppText>
+                  </View>
+                  <Sparkles size={15} color={colors.accent} />
+                </Pressable>
+              ) : null}
+
               {showNoResults ? (
                 <View style={styles.noResults}>
                   <AppText variant="small" tone="muted" style={styles.noResultsText}>
@@ -1032,9 +1211,17 @@ export default function FoodSearchScreen() {
                   </AppText>
                   <View style={styles.noResultsActions}>
                     <Button
+                      label="Explain recipe to AI"
+                      onPress={openAiEstimator}
+                      icon={<ChefHat size={15} color={colors.onAccent} />}
+                      fullWidth={false}
+                    />
+                    <Button
                       label="Log custom dish"
+                      variant="secondary"
+                      size="sm"
                       onPress={logCustomDish}
-                      icon={<Plus size={15} color={colors.onAccent} />}
+                      icon={<Plus size={15} color={colors.text} />}
                       fullWidth={false}
                     />
                     <Button
@@ -1308,6 +1495,68 @@ const styles = StyleSheet.create({
   },
   manualPromptText: { flex: 1, gap: 1 },
   manualPromptTitle: { fontWeight: '700' },
+  helpCard: {
+    backgroundColor: colors.card,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.lg,
+    padding: spacing.md,
+    gap: spacing.sm,
+    marginBottom: spacing.lg,
+  },
+  helpRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    backgroundColor: colors.cardAlt,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    padding: spacing.md,
+  },
+  helpIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: colors.bgSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  aiCard: {
+    backgroundColor: colors.card,
+    borderWidth: 1,
+    borderColor: 'rgba(255,107,0,0.35)',
+    borderRadius: radius.lg,
+    padding: spacing.lg,
+    gap: spacing.md,
+    marginBottom: spacing.lg,
+  },
+  aiHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+  },
+  aiIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: colors.accentSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  aiHeaderText: { flex: 1, gap: 1 },
+  aiError: { flexDirection: 'row', alignItems: 'flex-start', gap: 6 },
+  aiErrorText: { flex: 1, lineHeight: 16 },
+  aiNudge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    backgroundColor: colors.accentSoft,
+    borderWidth: 1,
+    borderColor: 'rgba(255,107,0,0.35)',
+    borderRadius: radius.md,
+    padding: spacing.md,
+  },
   manualCard: {
     backgroundColor: colors.card,
     borderWidth: 1,

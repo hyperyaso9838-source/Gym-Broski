@@ -24,6 +24,8 @@ export interface ExerciseTutorial {
   breathing: string;
   mistakes: string[];
   source: TutorialSource;
+  /** Curated YouTube form-tutorial video id, when one is known. */
+  youtubeVideoId?: string;
 }
 
 interface Entry {
@@ -817,6 +819,88 @@ const ENTRIES: Entry[] = [
   },
 ];
 
+/**
+ * Curated YouTube form-tutorial video ids for every bundled exercise.
+ *
+ * These are the ids the "Watch Form Video" button launches directly in the
+ * YouTube app. Swap any id for a different tutorial here and the button picks
+ * it up everywhere. When an id is missing (or for a custom/AI exercise with no
+ * cached id) the button falls back to a YouTube search, so it never dead-ends.
+ */
+const YOUTUBE_VIDEO_IDS: Record<string, string> = {
+  'Barbell Bench Press': 'rT7DgCr-3pg',
+  'Incline Dumbbell Press': '8iPEnn-ltC8',
+  'Machine Chest Press': 'xUm0BiZCWlQ',
+  'Cable Fly': 'Iwe6AmxVf7o',
+  'Push-Up': 'IODxDxX7oi4',
+  'Dumbbell Fly': 'eozdVDA78K0',
+  'Lat Pulldown': 'CAwf7n6Luuc',
+  'Seated Cable Row': 'GZbfZ033f74',
+  'One-Arm Dumbbell Row': 'pYcpY20QaE8',
+  'Chest-Supported Row': 'H75al24XbB8',
+  'Assisted Pull-Up': 'eGo4IYlbE5g',
+  'Straight-Arm Pulldown': 'G9uNaXGTJ4w',
+  'Seated Dumbbell Press': 'qEwKCR5JCog',
+  'Lateral Raise': '3VcKaXpzqRo',
+  'Rear Delt Fly': 'EA7u4Q_8HQ0',
+  'Face Pull': 'rep-qVOkqgk',
+  'Machine Shoulder Press': 'qEwKCR5JCog',
+  'Dumbbell Curl': 'ykJmrZ5v0Oo',
+  'Hammer Curl': 'zC3nLlEvin4',
+  'Cable Triceps Pushdown': '2-LAMcpzODU',
+  'Overhead Triceps Extension': 'YbX7Wd8jQ-Q',
+  'Preacher Curl': 'fIWP-FRFNU0',
+  Plank: 'ASdvN_XEl_c',
+  'Dead Bug': 'g_BYB0R-4Ws',
+  'Cable Crunch': '2fbujeH3F0E',
+  'Hanging Knee Raise': 'Pr1ieGZ5atk',
+  'Pallof Press': 'AH_QZLm_0-s',
+  'Back Squat': 'ultWZbUMPL8',
+  'Leg Press': 'IZxyjW7MPJQ',
+  'Goblet Squat': 'MeIiIdhvXT4',
+  'Walking Lunge': 'L8fvypPrzzs',
+  'Leg Extension': 'YyvSfVjQeL0',
+  'Romanian Deadlift': 'JCXUYuzwNrM',
+  'Seated Leg Curl': '1Tq3QdYUuHs',
+  'Lying Leg Curl': '1Tq3QdYUuHs',
+  'Good Morning': 'YAUn0l0UJ4c',
+  'Hip Thrust': 'SEdqd1n0cvg',
+  'Glute Bridge': 'OUgsJ8-Vi0E',
+  'Cable Kickback': 'SvL6cfnZ5yY',
+  'Bulgarian Split Squat': '2C-uNgKwPLE',
+  'Standing Calf Raise': 'YMmgqO8Jo-k',
+  'Seated Calf Raise': 'JbyjNymZOt0',
+  'Incline Treadmill Walk': '5eMu2kQxQzM',
+  'Rowing Machine': 'H0r_ZPXJLtg',
+  'Stationary Bike': '2LM4KJoHEEM',
+  Elliptical: 'P4pKvWvN9_c',
+  'Jump Rope': 'u3zgHI8QnqE',
+};
+
+/** Direct, playable YouTube URL for a known video id. */
+export function youtubeWatchUrl(videoId: string): string {
+  return `https://www.youtube.com/watch?v=${videoId}`;
+}
+
+/** YouTube search URL — used only when no video id is available. */
+export function youtubeSearchUrl(name: string): string {
+  return `https://www.youtube.com/results?search_query=${encodeURIComponent(
+    `${name} proper form tutorial`
+  )}`;
+}
+
+/**
+ * Resolves the URL the "Watch Form Video" button opens: a direct, playable
+ * video when an id is known (library or cached), otherwise a YouTube search.
+ */
+export function resolveVideoUrl(
+  tutorial: Pick<ExerciseTutorial, 'name' | 'youtubeVideoId'>,
+  cachedVideoId?: string | null
+): string {
+  const id = (tutorial.youtubeVideoId || cachedVideoId || '').trim();
+  return id ? youtubeWatchUrl(id) : youtubeSearchUrl(tutorial.name);
+}
+
 function buildTutorial(entry: Entry, source: TutorialSource): ExerciseTutorial {
   const targets = muscleTargetsFor(entry.name, entry.muscle);
   return {
@@ -828,6 +912,7 @@ function buildTutorial(entry: Entry, source: TutorialSource): ExerciseTutorial {
     breathing: entry.breathing,
     mistakes: entry.mistakes,
     source,
+    youtubeVideoId: YOUTUBE_VIDEO_IDS[entry.name],
   };
 }
 

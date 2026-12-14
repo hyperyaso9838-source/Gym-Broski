@@ -26,24 +26,55 @@ import { Input } from './Input';
 import { ExerciseTutorialModal, TutorialTarget } from './ExerciseTutorialModal';
 import { EXERCISE_LIBRARY, MUSCLE_GROUPS } from '@/lib/exercises';
 import { Muscle } from '@/lib/types';
+import { haptic } from '@/lib/haptics';
 import {
   TieredExercise,
   searchExercisesTiered,
   shareExercise,
 } from '@/lib/tieredSearch';
 
-/** "Legs" is a display group covering every lower-body bucket. */
-function matchesFilter(muscle: Muscle, filter: string): boolean {
+/** Filter labels shown directly under the search bar. */
+const FILTERS = [
+  'All',
+  'Chest',
+  'Back',
+  'Shoulders',
+  'Biceps',
+  'Triceps',
+  'Legs',
+  'Core',
+] as const;
+
+const BICEPS_PATTERN = /curl|bicep/;
+const TRICEPS_PATTERN = /tricep|pushdown|skull|close[- ]?grip|dip|extension/;
+
+/**
+ * "Legs" is a display group covering every lower-body bucket. Biceps and
+ * triceps split the coarse Arms bucket by exercise name, since the library
+ * stores both as "Arms".
+ */
+function matchesFilter(
+  exercise: { name: string; muscle: Muscle },
+  filter: string
+): boolean {
   if (filter === 'All') return true;
   if (filter === 'Legs') {
     return (
-      muscle === 'Quads' ||
-      muscle === 'Hamstrings' ||
-      muscle === 'Glutes' ||
-      muscle === 'Calves'
+      exercise.muscle === 'Quads' ||
+      exercise.muscle === 'Hamstrings' ||
+      exercise.muscle === 'Glutes' ||
+      exercise.muscle === 'Calves'
     );
   }
-  return muscle === filter;
+  if (filter === 'Biceps') {
+    return exercise.muscle === 'Arms' && BICEPS_PATTERN.test(exercise.name.toLowerCase());
+  }
+  if (filter === 'Triceps') {
+    return (
+      exercise.muscle === 'Arms' && TRICEPS_PATTERN.test(exercise.name.toLowerCase())
+    );
+  }
+  return exercise.muscle === filter;
 }
 
 interface Props {
@@ -95,7 +126,7 @@ export function ExercisePicker({
   const results = useMemo(() => {
     const q = query.trim().toLowerCase();
     return EXERCISE_LIBRARY.filter((exercise) => {
-      if (filter !== 'All' && !matchesFilter(exercise.muscle, filter)) return false;
+      if (filter !== 'All' && !matchesFilter(exercise, filter)) return false;
       if (!q) return true;
       return (
         exercise.name.toLowerCase().includes(q) ||
@@ -244,24 +275,33 @@ export function ExercisePicker({
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
+            style={styles.filterScroll}
             contentContainerStyle={styles.filterRow}
           >
-            {['All', 'Chest', 'Back', 'Shoulders', 'Arms', 'Legs', 'Core'].map((group) => (
-              <Pressable
-                key={group}
-                onPress={() => setFilter(group)}
-                accessibilityRole="button"
-                accessibilityState={{ selected: filter === group }}
-                style={[styles.filterChip, filter === group && styles.filterChipActive]}
-              >
-                <AppText
-                  variant="caption"
-                  style={[styles.filterText, filter === group && styles.filterTextActive]}
+            {FILTERS.map((group) => {
+              const active = filter === group;
+              return (
+                <Pressable
+                  key={group}
+                  onPress={() => {
+                    haptic('light');
+                    setFilter(group);
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Filter by ${group}`}
+                  accessibilityState={{ selected: active }}
+                  style={[styles.filterChip, active && styles.filterChipActive]}
                 >
-                  {group}
-                </AppText>
-              </Pressable>
-            ))}
+                  <AppText
+                    variant="caption"
+                    tone="default"
+                    style={[styles.filterText, active && styles.filterTextActive]}
+                  >
+                    {group}
+                  </AppText>
+                </Pressable>
+              );
+            })}
           </ScrollView>
 
           <ScrollView
@@ -595,14 +635,18 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.xl,
     paddingTop: spacing.md,
   },
+  filterScroll: { flexGrow: 0, flexShrink: 0, minHeight: 46 },
   filterRow: {
     paddingHorizontal: spacing.xl,
     gap: spacing.sm,
-    paddingVertical: spacing.md,
+    paddingVertical: spacing.sm,
+    alignItems: 'center',
   },
   filterChip: {
-    paddingVertical: 7,
-    paddingHorizontal: 14,
+    minHeight: 34,
+    justifyContent: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 15,
     flexShrink: 0,
     borderRadius: radius.pill,
     backgroundColor: colors.card,
@@ -610,11 +654,11 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
   },
   filterChipActive: {
-    backgroundColor: colors.accentSoft,
-    borderColor: 'rgba(255,107,0,0.4)',
+    backgroundColor: colors.accent,
+    borderColor: colors.accent,
   },
-  filterText: { fontWeight: '700', color: '#FFFFFF' },
-  filterTextActive: { color: colors.accent },
+  filterText: { fontWeight: '700', fontSize: 12, color: '#FFFFFF' },
+  filterTextActive: { color: colors.onAccent, fontWeight: '800' },
   pickerList: {
     paddingHorizontal: spacing.xl,
     paddingBottom: 280,

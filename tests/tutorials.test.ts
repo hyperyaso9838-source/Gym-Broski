@@ -57,3 +57,18 @@ test('unknown exercises get a tailored equipment template', () => {
   expect(template.mistakes.length).toBeGreaterThanOrEqual(2);
   expect(template.primary).toEqual(['Chest']);
 });
+
+test('every bundled tutorial ships a curated YouTube video id', async () => {
+  const { resolveVideoUrl, youtubeSearchUrl } = await import('@/data/exerciseTutorials');
+  for (const exercise of EXERCISE_LIBRARY) {
+    const tutorial = getLibraryTutorial(exercise.name);
+    expect(tutorial?.youtubeVideoId).toBeTruthy();
+    const url = resolveVideoUrl(tutorial!);
+    expect(url).toStartWith('https://www.youtube.com/watch?v=');
+    expect(url).not.toContain('results?search_query');
+  }
+  // No id at all falls back to a search URL.
+  expect(resolveVideoUrl({ name: 'Landmine Press' })).toBe(
+    youtubeSearchUrl('Landmine Press')
+  );
+});
